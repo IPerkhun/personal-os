@@ -47,6 +47,19 @@ class ChatModel:
             transport,
         )
         self.lock = asyncio.Lock()
+        self.reasoning_effort = settings.chat_reasoning_effort
+        if (
+            self.reasoning_effort is None
+            and settings.chat_mode == "local"
+            and settings.chat_model == "qwen/qwen3.8-27b"
+            and settings.chat_base_url.rstrip("/")
+            in {
+                "http://127.0.0.1:1234/v1",
+                "http://localhost:1234/v1",
+            }
+        ):
+            # Verified on this MVP's LM Studio/Qwen endpoint; other providers stay unchanged.
+            self.reasoning_effort = "low"
 
     async def complete(self, messages):
         if not self.settings.chat_model:
@@ -54,6 +67,8 @@ class ChatModel:
         payload = {"model": self.settings.chat_model, "messages": messages}
         if self.settings.chat_max_tokens:
             payload["max_tokens"] = self.settings.chat_max_tokens
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
         async with self.lock:
             result = await self.transport.post("chat/completions", payload)
         try:

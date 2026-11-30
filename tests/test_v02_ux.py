@@ -120,17 +120,18 @@ async def test_html_pagination_typing_and_real_reminder_cancel(tmp_path):
         def handle_endtag(self, tag):
             assert self.stack.pop() == tag
 
-    raw = "<&>🙂 **важное** " * 1500
-    payload = Result(raw).snapshot()
-    for page in range(len(escaped_pages(raw))):
-        html, markup = render(payload, page=page)
-        parser = Tags()
-        parser.feed(html)
-        assert not parser.stack and len(html.encode("utf-16-le")) // 2 < 4096
-        assert "&lt;" in html and "<script>" not in html
-        assert all(
-            len(b.callback_data.encode()) <= 64 for row in markup.inline_keyboard for b in row
-        )
+    for raw in ["<&>🙂 **важное** " * 1500, "**x** " * 2000]:
+        payload = Result(raw, subtitle="&" * 200).snapshot()
+        # A generous page bound also checks the final-page clamp.
+        for page in range(len(escaped_pages(raw, 500))):
+            html, markup = render(payload, page=page)
+            parser = Tags()
+            parser.feed(html)
+            assert not parser.stack and len(html.encode("utf-16-le")) // 2 < 4096
+            assert "<script>" not in html
+            assert all(
+                len(b.callback_data.encode()) <= 64 for row in markup.inline_keyboard for b in row
+            )
     router = app(tmp_path)
     try:
         async with router.typing(message()):
@@ -155,3 +156,48 @@ async def test_html_pagination_typing_and_real_reminder_cancel(tmp_path):
     assert "отменено" in router.bot.edited[-1]["text"]
     assert router.bot.edited[-1]["reply_markup"] is None
     router.storage.close()
+
+
+def test_reference_cards_progress_dates_and_human_sources():
+    source = Source(
+        "F1",
+        "Актуальный факт",
+        "Прогресс абонемента",
+        'fitness.membership = {"total":12,"remaining":4}\n'
+        "Исходное сообщение: Абонемент на 12 занятий, осталось 4 <&>.",
+        "2026-11-30T12:00:00+00:00",
+        fact_id=1,
+        fact_key="fitness.membership",
+    )
+    result = Result(
+        "Прогресс",
+        "progress",
+        sources=[source],
+        progress={
+            "label": "Прогресс абонемента",
+            "total": 12,
+            "used": 8,
+            "remaining": 4,
+            "unit": "занятий",
+            "source_ids": ["F1"],
+        },
+    )
+    payload = result.snapshot()
+    html, markup = render(payload)
+    assert "<b>8 из 12</b>" in html and "Осталось <b>4</b>" in html
+    assert html.count("🟩") == 8 and html.count("⬜") == 4 and "66,7%" in html
+    assert "30 ноября 2026" in html and "2026-11-30" not in html
+    assert markup.inline_keyboard[0][0].text == "Источники · 1"
+    html, _ = render(payload, "src")
+    assert "Всего 12 · осталось 4" in html and "&lt;&amp;&gt;" in html
+    assert "fitness.membership" not in html
+    html, _ = render(payload, "dbg")
+    assert "Ключ факта: fitness.membership" in html
+    invalid = payload | {"progress": result.progress | {"used": 99}}
+    assert "8 из 12" not in render(invalid)[0] and "нужны" in render(invalid)[0]
+    saved = Result("✓ Сохранено", "saved", title="Статья для проекта <&>").snapshot()
+    html, markup = render(saved)
+    assert "<b>✓ Сохранено</b>" in html and "Статья для проекта &lt;&amp;&gt;" in html
+    assert markup is None
+    plain = Result("Осталось **4 занятия**.", debug={"model": "test"}).snapshot()
+    assert render(plain)[0] == "Осталось <b>4 занятия</b>." and render(plain)[1] is None

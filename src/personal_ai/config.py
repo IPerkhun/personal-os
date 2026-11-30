@@ -20,6 +20,7 @@ class Settings(BaseModel):
     chat_max_tokens: int | None = Field(default=1200, gt=0)
     chat_context_tokens: int = Field(default=8192, ge=4096)
     agent_deadline: float = Field(default=80, ge=10, le=180)
+    chat_reasoning_effort: str | None = None
     proactive_review_enabled: bool = False
     web_search_enabled: bool = True
     web_search_timeout: int = Field(default=8, ge=1, le=30)

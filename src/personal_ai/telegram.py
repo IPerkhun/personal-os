@@ -162,6 +162,7 @@ class TelegramApp:
         result = text if isinstance(text, Result) else Result(text)
         payload = result.snapshot()
         payload["thread_id"] = message.message_thread_id
+        payload["timezone"] = self.settings.timezone
         self.storage.save_trace(
             result.trace_id, payload, message.chat.id, self.gate.owner_id, message.message_thread_id
         )
@@ -428,7 +429,14 @@ class TelegramApp:
                     Result(
                         "🔔 Напоминание создано\n" + self.agent.reminder_text(row),
                         "reminder",
-                        [{"success": True, "action": "create_reminder", "id": reminder_id}],
+                        [
+                            {
+                                "success": True,
+                                "action": "create_reminder",
+                                "id": reminder_id,
+                                "reminder": row,
+                            }
+                        ],
                     ),
                 )
             except ValueError as exc:
@@ -484,7 +492,7 @@ class TelegramApp:
             message.reply_to_message.message_id if message.reply_to_message else None,
             forwarded=forwarded,
         )
-        title = text[:160]
+        title = text.strip().splitlines()[0][:120]
         detail = (
             "\nСохранена только подпись; само вложение не прочитано."
             if message.caption and not message.text
@@ -496,6 +504,8 @@ class TelegramApp:
                 ("✓ Сохранено" if created else "✓ Уже сохранено") + "\n" + title + detail,
                 "saved",
                 [{"success": True, "action": "save_note", "id": note_id}],
+                title=title,
+                subtitle=detail.strip(),
             ),
         )
 

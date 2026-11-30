@@ -48,6 +48,7 @@ async def doctor(settings, storage, embedder):
         "web_search": "Bing RSS, без API-ключа" if settings.web_search_enabled else "выключен",
     }
     chat = ChatModel(settings)
+    result["chat_reasoning_effort"] = chat.reasoning_effort or "server default"
     for name, client, model in [
         ("chat", chat.transport, settings.chat_model),
         ("embedding", embedder.transport, settings.embedding_model),

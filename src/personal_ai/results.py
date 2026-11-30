@@ -21,6 +21,7 @@ class Source:
     cosine_distance: float | None = None
     rrf: float | None = None
     matched_by: tuple[str, ...] = ()
+    fact_key: str | None = None
     evidence: str = "Найденный контекст; подтверждение утверждения не установлено."
 
 
@@ -32,6 +33,9 @@ class Result:
     sources: list[Source] = field(default_factory=list)
     trace_id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
     debug: dict = field(default_factory=dict)
+    title: str = ""
+    subtitle: str = ""
+    progress: dict | None = None
 
     def snapshot(self):
         return asdict(self)

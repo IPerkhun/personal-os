@@ -148,6 +148,10 @@ async def test_local_cloud_transport_and_qwen_embedding_preparation():
         assert headers["Authorization"] == "Bearer private-key"
         assert set(body) == {"model", "messages"}
         await model.close()
+    local_qwen = ChatModel(Settings(chat_model="qwen/qwen3.8-27b"), transport)
+    await local_qwen.complete([{"role": "user", "content": "тест"}])
+    assert requests[-1][2]["reasoning_effort"] == "low"
+    await local_qwen.close()
     embedder = Embedder(Settings(embedding_backend="openai_compatible"), transport)
     assert await embedder.embed(["документ"]) == [[0.6, 0.8]]
     assert requests[-1][2]["input"] == ["документ"]

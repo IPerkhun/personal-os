@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import re
 import sqlite3
 import time
@@ -32,12 +33,17 @@ class Action(BaseModel):
         "cancel_reminder",
         "list_reminders",
         "read_document",
+        "show_progress",
     ]
     text: str = Field(default="", max_length=120000)
+    title: str = Field(default="", max_length=120)
+    label: str = Field(default="", max_length=120)
     query: str = Field(default="", max_length=500)
     key: str = Field(default="", max_length=120)
     value: Any = None
     fact_id: int | None = Field(default=None, gt=0)
+    total_fact_id: int | None = Field(default=None, gt=0)
+    remaining_fact_id: int | None = Field(default=None, gt=0)
     reminder_id: int | None = Field(default=None, gt=0)
     when: str = Field(default="", max_length=100)
     period: Literal["once", "daily", "weekly"] = "once"
@@ -59,15 +65,16 @@ def clean_json(raw):
     return re.sub(r"^```(?:json)?\s*|\s*```$", "", raw).strip()
 
 
-def fact_source(fact):
+def fact_source(fact, title=""):
     value = json.dumps(fact["value"], ensure_ascii=False)
     return Source(
         id=f"F{fact['id']}",
         kind="Актуальный факт",
-        title=fact["key"],
+        title=title or "Актуальные сведения",
         text=f"{fact['key']} = {value}\nИсходное сообщение: {fact.get('source_text', '')}",
         date=fact["updated_at"],
         fact_id=fact["id"],
+        fact_key=fact["key"],
         source_message_id=fact["source_message_id"],
         evidence="Актуальная версия факта и исходное свидетельство владельца.",
     )
@@ -88,7 +95,17 @@ class Agent:
         rows = self.storage.conn.execute(
             "SELECT role,content FROM dialog ORDER BY id DESC LIMIT 6",
         ).fetchall()
-        return [{"role": r["role"], "content": r["content"][:500]} for r in reversed(rows)]
+        return [
+            {
+                "role": r["role"],
+                "content": (
+                    json.dumps({"action": "answer", "text": r["content"][:500]}, ensure_ascii=False)
+                    if r["role"] == "assistant"
+                    else r["content"][:500]
+                ),
+            }
+            for r in reversed(rows)
+        ]
 
     def remember_dialog(self, question, answer):
         # Full texts survive independently of the small model prompt/history window.
@@ -139,6 +156,12 @@ class Agent:
         )
         if unread_attachment:
             system += "\nбайты/изображение/звук недоступны. Не угадывай содержимое вложения."
+        if tool_data.get("format_error"):
+            system += (
+                "\nИсправь предыдущий формат. Нужен JSON-объект, например "
+                '{"action":"answer","text":"ответ"}, а не простой текст или JSON-строка. '
+                "Это единственная попытка исправления."
+            )
         context_limit = getattr(self.settings, "chat_context_tokens", 8192)
         output_limit = getattr(self.settings, "chat_max_tokens", 1600) or 1600
         budget = max(1000, context_limit - output_limit - 600)
@@ -285,6 +308,12 @@ class Agent:
                 sources = [self.document_source(document, question)]
                 tool_data["document_partial"] = True
                 continue
+            if action.action == "show_progress":
+                result = self.show_progress(action)
+                result.debug.update(debug)
+                result.debug["prompt_source_ids"] = [s.id for s in shown]
+                result.debug["prompt_sources"] = [asdict(s) for s in shown]
+                return result
             if action.action == "answer":
                 text = action.text[:12000]
                 by_id = {s.id: s for s in shown}
@@ -453,10 +482,17 @@ class Agent:
             if not text:
                 raise ValueError("Пустой текст")
             note_id, _ = self.storage.save_note(chat_id, message_id, text)
-            result.update(id=note_id, title=text[:160])
+            result.update(id=note_id, title=action.title or action.text[:120] or text[:120])
         elif action.action in {"upsert_fact", "forget_fact"}:
             key = action.key
             value = action.value
+            if (
+                action.action == "upsert_fact"
+                and isinstance(value, dict)
+                and {"total", "remaining"} <= value.keys()
+                and not self.progress_values([{"id": 0, "value": value}])
+            ):
+                raise ValueError("Для прогресса нужны согласованные общий объём и остаток")
             if action.action == "forget_fact":
                 found = [
                     f
@@ -474,7 +510,7 @@ class Agent:
                 fact_id=action.fact_id,
                 status="inactive" if action.action == "forget_fact" else "active",
             )
-            result.update(fact=fact, id=fact["id"])
+            result.update(fact=fact, id=fact["id"], title=action.title)
         elif action.action == "create_reminder":
             if self.scheduler is None or not action.text.strip():
                 raise ValueError("Нет планировщика или текста")
@@ -521,15 +557,48 @@ class Agent:
     def mutation_result(self, receipt):
         action = receipt.get("action")
         if action == "save_note":
-            return Result("✓ Сохранено\n" + receipt.get("title", "Запись"), "saved", [receipt])
+            title = receipt.get("title", "Запись")
+            return Result("✓ Сохранено\n" + title, "saved", [receipt], title=title)
         if action in {"upsert_fact", "forget_fact"}:
             fact = receipt["fact"]
+            title = receipt.get("title", "")
+            source = fact_source(fact, title)
+            if action == "upsert_fact":
+                progress = self.progress_values([fact], title)
+                if progress:
+                    return Result(
+                        "✓ Сведения обновлены\n" + self.progress_summary(progress),
+                        "progress",
+                        [receipt],
+                        [source],
+                        title=title,
+                        progress=progress,
+                    )
+            value = fact["value"]
+            display = (
+                value
+                if isinstance(value, str)
+                else "да"
+                if value is True
+                else "нет"
+                if value is False
+                else "не указано"
+                if value is None
+                else json.dumps(value, ensure_ascii=False)
+            )
+            confirmation = (
+                "Обновил сведения."
+                if isinstance(fact["value"], (dict, list))
+                else f"Теперь **{display}**."
+                if title
+                else f"Обновил значение: **{display}**."
+            )
             text = (
                 "Факт деактивирован. Исходные сообщения и история сохранены."
                 if action == "forget_fact"
-                else f"Обновил значение: **{json.dumps(fact['value'], ensure_ascii=False)}**."
+                else confirmation
             )
-            return Result(text, "fact", [receipt], [fact_source(fact)])
+            return Result(text, "fact", [receipt], [source], title=title)
         if action == "create_reminder":
             return Result(
                 "🔔 Напоминание создано\n" + self.reminder_text(receipt["reminder"]),
@@ -551,6 +620,91 @@ class Agent:
             }
             return self.mutation_result(wrapped)
         return Result("Действие уже обработано.")
+
+    @staticmethod
+    def progress_summary(progress):
+        unit = " " + progress["unit"] if progress["unit"] else ""
+        return (
+            f"{progress['label']}: использовано {progress['used']:g} "
+            f"из {progress['total']:g}{unit}; "
+            f"осталось {progress['remaining']:g}."
+        ).strip()
+
+    @staticmethod
+    def progress_values(facts, label=""):
+        """Calculate only from stored current values, never model-proposed numbers."""
+        unit = ""
+        if len(facts) == 1:
+            value = facts[0]["value"]
+            if not isinstance(value, dict) or not {"total", "remaining"} <= value.keys():
+                return None
+            total, remaining = value["total"], value["remaining"]
+            unit = value.get("unit", "")
+            if not isinstance(unit, str) or len(unit) > 40:
+                return None
+        elif len(facts) == 2:
+            total_fact, remaining_fact = facts
+
+            def metric_key(key, roles):
+                tokens = re.split(r"[._-]", key)
+                if not any(token in roles for token in tokens):
+                    return None
+                return tuple(token for token in tokens if token not in roles)
+
+            total_metric = metric_key(total_fact["key"], {"total", "purchased", "bought", "target"})
+            remaining_metric = metric_key(remaining_fact["key"], {"remaining", "left"})
+            if not total_metric or total_metric != remaining_metric:
+                return None
+            total, remaining = total_fact["value"], remaining_fact["value"]
+        else:
+            return None
+        try:
+            valid = all(type(v) in {int, float} and math.isfinite(v) for v in [total, remaining])
+        except OverflowError:
+            return None
+        if not valid or total <= 0 or not 0 <= remaining <= total:
+            return None
+        return {
+            "label": label or "Прогресс",
+            "total": total,
+            "used": total - remaining,
+            "remaining": remaining,
+            "unit": unit,
+            "source_ids": [f"F{fact['id']}" for fact in facts],
+        }
+
+    def show_progress(self, action):
+        ids = (
+            [action.fact_id]
+            if action.fact_id is not None
+            else [action.total_fact_id, action.remaining_fact_id]
+        )
+        if any(i is None for i in ids) or len(set(ids)) != len(ids):
+            return Result("Какой общий объём и сколько осталось? Для прогресса нужны оба значения.")
+        rows = self.storage.conn.execute(
+            "SELECT f.*,s.text AS source_text,s.created_at AS source_created_at "
+            "FROM facts f JOIN source_messages s ON s.id=f.source_message_id "
+            "WHERE f.status='active' AND f.id IN (" + ",".join("?" for _ in ids) + ")",
+            ids,
+        ).fetchall()
+        by_id = {row["id"]: dict(row) | {"value": json.loads(row["value_json"])} for row in rows}
+        if any(i not in by_id for i in ids):
+            return Result("Не нашёл актуальные значения. Уточните общий объём и остаток.")
+        facts = [by_id[i] for i in ids]
+        label = action.label or action.title
+        progress = self.progress_values(facts, label)
+        if progress is None:
+            return Result(
+                "Не могу достоверно рассчитать прогресс. Уточните общий объём и остаток "
+                "в одинаковых единицах; остаток должен быть от нуля до общего объёма."
+            )
+        return Result(
+            self.progress_summary(progress),
+            "progress",
+            sources=[fact_source(f, label) for f in facts],
+            title=label,
+            progress=progress,
+        )
 
     @staticmethod
     def document_source(document, question):
