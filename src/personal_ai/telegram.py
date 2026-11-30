@@ -1,27 +1,90 @@
 import asyncio
+import re
 import secrets
 import time
 from datetime import datetime
+from io import BytesIO
+from pathlib import PurePosixPath
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher
 from aiogram.types import Message
 
 from personal_ai.agent import sources_text
+from personal_ai.documents import (
+    MAX_FILE_BYTES,
+    SUPPORTED_SUFFIXES,
+    DocumentError,
+    extract_document,
+)
 from personal_ai.models import ModelUnavailable
 from personal_ai.scheduler import parse_reminder
 
-HELP = """Личная память готова.
-Обычный текст и пересылки сохраняются как заметки. Пометку к пересылке отправьте через Reply.
-/save текст — явно сохранить
+HELP = """Помощник готов.
+Пишите обычным текстом для диалога. Он не сохраняется как заметка.
+/save текст — сохранить (или «запомни …», «сохрани заметку: …»)
+Пересланный текст сохраняется. Пометку к сохранённой пересылке отправьте через Reply.
 /search запрос — найти (или «найди запрос»)
-/ask вопрос — спросить по памяти (или «вопрос: …»)
+/ask вопрос — спросить (или «вопрос: …»); обычный текст делает то же самое
+/web запрос — поиск в интернете (или «поищи в интернете …», «найди в интернете …»)
 /remind завтра в 10:00 текст — напомнить
 /remind через 5 минут текст — напомнить
 /reminders — список; /cancel ID — отменить
 /checkin 09:00 — ежедневный вопрос; /checkin off — выключить
 /status — состояние; /reindex — перестроить индекс
-Ссылки сохраняются как текст. Вложения пока не поддерживаются."""
+Файлы: PDF с текстом, DOCX, TXT/MD/CSV. Пришлите файл для обсуждения;
+«сохрани файл» или /save в Reply — добавить его текст в память.
+Фото и голос пока не распознаются. Ссылки в заметках сохраняются как текст."""
+
+# Служебные сообщения (таймер удаления, темы, закрепление и т. п.) не являются вложениями.
+USER_CONTENT_TYPES = {
+    "text",
+    "photo",
+    "document",
+    "audio",
+    "voice",
+    "video",
+    "video_note",
+    "animation",
+    "sticker",
+    "live_photo",
+    "contact",
+    "location",
+    "venue",
+    "poll",
+    "dice",
+    "game",
+    "story",
+    "paid_media",
+    "checklist",
+}
+CONTENT_NAMES = {
+    "photo": "фото",
+    "document": "файл",
+    "audio": "аудиофайл",
+    "voice": "голосовое сообщение",
+    "video": "видео",
+    "video_note": "видеосообщение",
+    "animation": "анимацию",
+    "sticker": "стикер",
+    "live_photo": "живое фото",
+    "contact": "контакт",
+    "location": "геопозицию",
+    "venue": "место",
+    "poll": "опрос",
+    "dice": "игровой результат",
+    "game": "игру",
+    "story": "историю",
+    "paid_media": "платное медиа",
+    "checklist": "список задач",
+}
+
+
+class LimitedBuffer(BytesIO):
+    def write(self, data):
+        if self.tell() + len(data) > MAX_FILE_BYTES:
+            raise DocumentError("Файл больше 8 МиБ. Пришлите файл меньшего размера.")
+        return super().write(data)
 
 
 class OwnerGate:
@@ -77,6 +140,7 @@ class TelegramApp:
         self.settings, self.storage, self.retrieval = settings, storage, retrieval
         self.agent, self.scheduler, self.bot, self.gate = agent, scheduler, bot, gate
         self.ask_lock = asyncio.Lock()
+        self.document_lock = asyncio.Lock()
         self.tasks = set()
         storage.conn.execute("""CREATE TABLE IF NOT EXISTS handled_commands(
             chat_id INTEGER, message_id INTEGER, PRIMARY KEY(chat_id,message_id)
@@ -107,28 +171,82 @@ class TelegramApp:
         if paired:
             await self.reply(message, "Владелец привязан.\n" + HELP)
             return
+        kind = message.content_type
+        if kind not in USER_CONTENT_TYPES:
+            return
+        if message.document and await self.handle_document(message):
+            return
         text = message.text or message.caption or ""
+        if not text.strip():
+            if self.mark_command(message):
+                name = CONTENT_NAMES.get(kind, "вложение")
+                await self.reply(
+                    message,
+                    (
+                        f"Получил {name}. Его содержимое пока не распознаю. "
+                        "Пришлите нужный текст сообщением или подписью к файлу."
+                    ),
+                )
+            return
+        unread_attachment = not message.text
         # Даже пересланные /cancel и «напомни» — только материал.
         if message.forward_origin:
-            if text.strip():
-                await self.save(message, text, forwarded=True)
-            else:
-                await self.reply(message, "Это вложение пока не поддерживается. Пришлите текст.")
-            return
-        if not message.text:
-            await self.reply(message, "Вложения пока не поддерживаются. Пришлите текст или ссылку.")
+            await self.save(message, text, forwarded=True)
             return
         text = text.strip()
         if not text:
             return
-        if message.reply_to_message and not text.startswith("/"):
+        original = message.reply_to_message
+        current_document = self.storage.get_document(message.chat.id, message.message_id)
+        if (
+            original
+            and original.forward_origin
+            and not original.document
+            and current_document is None
+            and not text.startswith("/")
+            and self.storage.conn.execute(
+                "SELECT 1 FROM notes WHERE chat_id=? AND message_id=?",
+                (message.chat.id, original.message_id),
+            ).fetchone()
+        ):
             await self.save(message, text)
             return
+        document = current_document
+        if document is None and original:
+            document = self.storage.get_document(message.chat.id, original.message_id)
+        direct_document = document
+        if (
+            document is None
+            and not (original and original.document)
+            and re.search(
+                r"файл|документ|\bтам\b|в\s+н[её]м|из\s+него",
+                text,
+                re.IGNORECASE,
+            )
+        ):
+            document = self.storage.get_document(message.chat.id)
+        if original and original.content_type in USER_CONTENT_TYPES - {"text"}:
+            unread_attachment = document is None
         command, _, argument = text.partition(" ")
         command = command.split("@", 1)[0].lower()
         if not command.startswith("/"):
             lowered = text.lower()
-            if lowered.startswith("найди "):
+            save = re.fullmatch(
+                r"(?:пожалуйста\s+)?(?:запомни|сохрани)(?:\s+заметку)?"
+                r"(?:\s*[:,]\s*|\s+|$)(.*)",
+                text,
+                re.IGNORECASE | re.DOTALL,
+            )
+            web = re.fullmatch(
+                r"(?:поищи|найди)\s+в\s+интернете(?:\s*:\s*|\s+|$)(.*)",
+                text,
+                re.IGNORECASE | re.DOTALL,
+            )
+            if save:
+                command, argument = "/save", save.group(1).strip()
+            elif web:
+                command, argument = "/web", web.group(1).strip()
+            elif lowered.startswith("найди "):
                 command, argument = "/search", text[6:]
             elif lowered.startswith("вопрос:"):
                 command, argument = "/ask", text[7:].strip()
@@ -137,16 +255,39 @@ class TelegramApp:
             elif lowered.startswith("отмени напоминание "):
                 command, argument = "/cancel", text[len("отмени напоминание ") :]
             else:
-                await self.save(message, text)
-                return
+                command, argument = "/ask", text
         if command == "/save":
-            if argument.strip():
+            file_reference = argument.strip().lower() in {
+                "файл",
+                "документ",
+                "это",
+                "его",
+                "этот файл",
+                "этот документ",
+            }
+            save_file = direct_document or (document if file_reference else None)
+            if save_file:
+                await self.save_document(message, save_file, argument)
+            elif (original and original.document) or file_reference:
+                await self.reply(
+                    message, "Файла нет в недавнем контексте. Отправьте файл повторно."
+                )
+            elif argument.strip():
                 await self.save(message, argument)
             else:
                 await self.reply(message, "После /save нужен текст.")
             return
         if not self.mark_command(message):
             return
+        if unread_attachment:
+            await self.reply(
+                message,
+                (
+                    "Обработаю только подпись. Само вложение не прочитано."
+                    if not message.text
+                    else "Вложение в исходном сообщении не прочитано. Обработаю только ваш текст."
+                ),
+            )
         if command in {"/start", "/help", "/pair"}:
             await self.reply(message, HELP)
         elif command == "/status":
@@ -156,12 +297,13 @@ class TelegramApp:
                     f"Chat: {self.settings.chat_mode}, {self.settings.chat_model or 'не задан'}\n"
                     f"Embedding: {self.settings.embedding_backend}, "
                     f"{self.settings.embedding_model}\n"
+                    f"Web search: {'включён' if self.settings.web_search_enabled else 'выключен'}\n"
                     f"Индекс: {self.retrieval.status}\n"
                     + (self.retrieval.degraded_reason or "Гибридный поиск доступен.")
                     + f"\nЧасовой пояс: {self.settings.timezone}"
                 ),
             )
-        elif command in {"/ask", "/search"}:
+        elif command in {"/ask", "/search", "/web"}:
             if not argument.strip():
                 await self.reply(message, f"После {command} нужен вопрос или запрос.")
                 return
@@ -172,10 +314,26 @@ class TelegramApp:
                 )
                 return
             async with self.ask_lock:
-                await self.reply(message, "Ищу в памяти…")
+                await self.reply(
+                    message,
+                    {"/ask": "Думаю…", "/search": "Ищу в памяти…", "/web": "Ищу в интернете…"}[
+                        command
+                    ],
+                )
                 try:
                     if command == "/ask":
-                        result = await self.agent.ask(argument)
+                        result = await self.agent.ask(
+                            argument,
+                            unread_attachment=unread_attachment,
+                            **({"document": document} if document else {}),
+                        )
+                    elif command == "/web":
+                        result = await self.agent.ask(
+                            argument,
+                            force_web=True,
+                            unread_attachment=unread_attachment,
+                            **({"document": document} if document else {}),
+                        )
                     else:
                         hits = await self.retrieval.search(argument[:500])
                         result = sources_text(hits) if hits else "Ничего не найдено."
@@ -183,7 +341,7 @@ class TelegramApp:
                             result += "\n" + self.retrieval.degraded_reason
                     await self.reply(message, result)
                 except ModelUnavailable as exc:
-                    await self.reply(message, f"{exc}. Заметки сохранены; доступен /search.")
+                    await self.reply(message, f"{exc}. Сохранённые заметки доступны через /search.")
         elif command == "/remind":
             try:
                 due, body = parse_reminder(argument, self.settings.timezone)
@@ -263,6 +421,8 @@ class TelegramApp:
             await self.reply(message, f"Уже сохранено: #{note_id}.")
             return
         result = f"Сохранено: #{note_id}."
+        if message.caption and not message.text:
+            result += " Сохранена только подпись; само вложение не прочитано."
         if message.reply_to_message:
             result += " Пометка связана с исходником, если он был сохранён."
         if self.retrieval.status in {"fts_only", "incompatible"}:
@@ -270,6 +430,107 @@ class TelegramApp:
         else:
             result += " Поиск по словам доступен сразу, семантический индекс обновляется."
         await self.reply(message, result)
+
+    async def handle_document(self, message):
+        """Скачать/прочитать только после OwnerGate; файл не становится командой или заметкой."""
+        file = message.document
+        name = file.file_name or {
+            "application/pdf": "document.pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document": (
+                "document.docx"
+            ),
+            "text/plain": "document.txt",
+            "text/csv": "document.csv",
+        }.get(file.mime_type, "file")
+        suffix = PurePosixPath(name.replace("\\", "/")).suffix.lower()
+        if suffix not in SUPPORTED_SUFFIXES:
+            if message.caption:
+                return False  # Старое честное поведение: доступна только подпись.
+            await self.reply(
+                message,
+                (
+                    "Этот формат файла пока не читаю. Поддерживаются PDF с текстом, DOCX, "
+                    "TXT, MD, CSV, TSV, JSON и LOG. Старый DOC нужно экспортировать в DOCX или PDF."
+                ),
+            )
+            return True
+        if file.file_size and file.file_size > MAX_FILE_BYTES:
+            await self.reply(message, "Файл больше 8 МиБ. Пришлите файл меньшего размера.")
+            return True
+        if self.document_lock.locked():
+            await self.reply(
+                message, "Предыдущий файл ещё читается. Повторите отправку чуть позже."
+            )
+            return True
+        cached = self.storage.get_document(message.chat.id, message.message_id)
+        if cached is None:
+            await self.reply(message, "Получил файл. Извлекаю текст…")
+            try:
+                async with self.document_lock:
+                    with LimitedBuffer() as buffer:
+                        await self.bot.download(file, destination=buffer, timeout=30)
+                        parsed = await asyncio.wait_for(
+                            asyncio.to_thread(extract_document, name, buffer.getvalue()),
+                            timeout=25,
+                        )
+                    cached = self.storage.cache_document(
+                        message.chat.id,
+                        message.message_id,
+                        parsed.name,
+                        parsed.text,
+                        parsed.truncated,
+                    )
+            except DocumentError as exc:
+                await self.reply(message, str(exc))
+                return True
+            except Exception:
+                await self.reply(
+                    message,
+                    (
+                        "Не удалось скачать или прочитать файл. Повторите отправку; "
+                        "сканы без текстового слоя пока не распознаются."
+                    ),
+                )
+                return True
+            if cached["truncated"]:
+                await self.reply(
+                    message, "Прочитана только часть файла: достигнут лимит объёма текста."
+                )
+        if message.forward_origin:
+            await self.save_document(message, cached, message.caption or "")
+            return True
+        # Только подпись владельца определяет действие; извлечённый текст остаётся данными.
+        routed = message.model_copy(
+            update={
+                "document": None,
+                "caption": None,
+                "text": message.caption or "Кратко перескажи присланный документ, выдели главное.",
+            }
+        )
+        await self.handle(routed)
+        return True
+
+    async def save_document(self, message, document, annotation=""):
+        heading = f"Документ: {document['name']}"
+        if document["truncated"]:
+            heading += " (извлечён только фрагмент)"
+        if annotation.strip().lower() not in {"", "файл", "документ", "это", "его"}:
+            heading += "\nПометка владельца: " + annotation.strip()
+        note_id, created = self.storage.save_note(
+            message.chat.id,
+            message.message_id,
+            heading + "\n\n" + document["text"],
+            message.reply_to_message.message_id if message.reply_to_message else None,
+            forwarded=bool(message.forward_origin),
+        )
+        await self.reply(
+            message,
+            (
+                f"Сохранён текст документа {document['name']}: #{note_id}."
+                if created
+                else f"Уже сохранено: #{note_id}."
+            ),
+        )
 
     async def rebuild(self, message):
         try:

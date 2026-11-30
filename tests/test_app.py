@@ -84,8 +84,8 @@ async def test_telegram_saves_without_llm_and_forwarded_commands_are_data(tmp_pa
     gate = OwnerGate(db, 42)
     model = FakeModel([])
     app = TelegramApp(Settings(), db, retrieval, Agent(db, retrieval, model), scheduler, bot, gate)
-    await app.handle(message("Встреча в Казани"))
-    await app.handle(message("Встреча в Казани"))
+    await app.handle(message("/save Встреча в Казани"))
+    await app.handle(message("/save Встреча в Казани"))
     forward = message(
         "/remind через 1 минуту взлом",
         number=2,

@@ -18,6 +18,7 @@ from personal_ai.retrieval import Retrieval
 from personal_ai.scheduler import Scheduler
 from personal_ai.storage import Storage
 from personal_ai.telegram import OwnerGate, TelegramApp, poll
+from personal_ai.web_search import WebSearch
 
 
 @contextmanager
@@ -44,6 +45,7 @@ async def doctor(settings, storage, embedder):
         "embedding_backend": settings.embedding_backend,
         "embedding_model": settings.embedding_model,
         "index": Retrieval(storage, embedder).status,
+        "web_search": "Bing RSS, без API-ключа" if settings.web_search_enabled else "выключен",
     }
     chat = ChatModel(settings)
     for name, client, model in [
@@ -94,8 +96,19 @@ async def run(settings, storage, embedder):
             await bot.send_message(chat_id=chat_id, text=text, message_thread_id=thread_id)
 
         scheduler = Scheduler(storage, sender, settings.timezone)
+        web_search = WebSearch(
+            settings.web_search_enabled,
+            settings.web_search_timeout,
+            query_model=model,
+        )
         app = TelegramApp(
-            settings, storage, retrieval, Agent(storage, retrieval, model), scheduler, bot, gate
+            settings,
+            storage,
+            retrieval,
+            Agent(storage, retrieval, model, web_search),
+            scheduler,
+            bot,
+            gate,
         )
         workers = [
             asyncio.create_task(retrieval.run(stop)),

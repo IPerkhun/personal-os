@@ -73,6 +73,16 @@ class Storage:
                 index_status TEXT NOT NULL DEFAULT 'pending',
                 UNIQUE(note_id,position)
             );
+            CREATE TABLE IF NOT EXISTS recent_documents(
+                id INTEGER PRIMARY KEY,
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                text TEXT NOT NULL,
+                truncated INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                UNIQUE(chat_id,message_id)
+            );
             CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
                 text, tokenize='unicode61'
             );
@@ -148,3 +158,38 @@ class Storage:
             (max(0, min(limit, 20)),),
         ).fetchall()
         return [dict(row) for row in reversed(rows)]
+
+    def cache_document(self, chat_id, message_id, name, text, truncated=False):
+        """Последние три документа — контекст диалога, отдельно от индекса заметок."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO recent_documents"
+                "(chat_id,message_id,name,text,truncated,created_at) VALUES(?,?,?,?,?,?)",
+                (
+                    chat_id,
+                    message_id,
+                    name[:180],
+                    text[:120000],
+                    int(truncated),
+                    datetime.now(UTC).isoformat(),
+                ),
+            )
+            self.conn.execute(
+                "DELETE FROM recent_documents WHERE chat_id=? AND id NOT IN "
+                "(SELECT id FROM recent_documents WHERE chat_id=? ORDER BY id DESC LIMIT 3)",
+                (chat_id, chat_id),
+            )
+        return self.get_document(chat_id, message_id)
+
+    def get_document(self, chat_id, message_id=None):
+        if message_id is None:
+            row = self.conn.execute(
+                "SELECT * FROM recent_documents WHERE chat_id=? ORDER BY id DESC LIMIT 1",
+                (chat_id,),
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                "SELECT * FROM recent_documents WHERE chat_id=? AND message_id=?",
+                (chat_id, message_id),
+            ).fetchone()
+        return dict(row) if row else None

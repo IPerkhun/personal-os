@@ -18,6 +18,8 @@ class Settings(BaseModel):
     chat_api_key: SecretStr = SecretStr("")
     chat_timeout: float = Field(default=90, gt=0)
     chat_max_tokens: int | None = Field(default=1200, gt=0)
+    web_search_enabled: bool = True
+    web_search_timeout: int = Field(default=8, ge=1, le=30)
     embedding_backend: str = "local"
     embedding_model: str = "Qwen/Qwen3-Embedding-0.6B"
     embedding_base_url: str = "http://127.0.0.1:1234/v1"
