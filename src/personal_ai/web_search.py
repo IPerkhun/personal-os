@@ -57,33 +57,6 @@ def contains_secret(question: str) -> bool:
     )
 
 
-def private_question(question: str) -> bool:
-    """Не превращать личные вопросы и явные секреты в автоматический web-запрос."""
-    return contains_secret(question) or bool(
-        re.search(
-            r"\b(?:мой|моя|моё|мое|мои|моего|моей|мне|меня|мною|мою|наш\w*|мы|я)\b"
-            r"|мои[хм]?\s|в\s+(?:памяти|заметках)|из\s+заметок"
-            r"|(?:api[_ -]?key|токен|пароль|секрет|бронирован|резерваци)"
-            r"|\b(?:my|mine|our|ours|me|password|account|secret|token)\b",
-            question,
-            re.IGNORECASE,
-        )
-    )
-
-
-def needs_fresh_web(question: str) -> bool:
-    return not private_question(question) and bool(
-        re.search(
-            r"сейчас|сегодня|актуальн|последн\w*\s+верси|новост|курс\s+"
-            r"|\bцен[аыу]\b|сколько\s+стоит|расписани|погод"
-            r"|кто\s+(?:президент|премьер|директор|глава)"
-            r"|current|latest|today|\b20\d{2}\b",
-            question,
-            re.IGNORECASE,
-        )
-    )
-
-
 class WebSearch:
     def __init__(self, enabled=True, timeout=8, transport=None, query_model=None):
         self.enabled, self.timeout = enabled, timeout

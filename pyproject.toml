@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "personal-ai"
-version = "0.1.0"
+version = "0.2.0"
 description = "Личный Telegram-помощник с локальной памятью"
 requires-python = ">=3.12"
 dependencies = ["aiogram>=3.22,<4", "httpx>=0.28,<1", "pydantic>=2.11,<3", "python-dotenv>=1.1,<2", "sqlite-vec>=0.1.6,<0.2", "pypdf>=6.21.4,<7"]
@@ -31,6 +31,7 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+extend-exclude = ["docs/v02/telegram_ui_example.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]

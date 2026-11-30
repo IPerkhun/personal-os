@@ -38,7 +38,7 @@ class FakeAgent:
         self.unread_attachments = []
         self.documents = []
 
-    async def ask(self, text, force_web=False, unread_attachment=False, document=None):
+    async def ask(self, text, force_web=False, unread_attachment=False, document=None, **context):
         self.calls.append((text, force_web))
         self.unread_attachments.append(unread_attachment)
         self.documents.append(document)
@@ -116,14 +116,14 @@ async def test_plain_dialogue_and_reply_to_bot_do_not_create_notes(tmp_path):
 async def test_explicit_notes_forwarded_data_and_only_saved_forward_annotations(tmp_path):
     router = app(tmp_path)
     await router.handle(message("/save Первый материал", 1))
-    await router.handle(message("Пожалуйста запомни, код KZN-42", 2))
-    await router.handle(message("Сохрани заметку: гостиница Волга", 3))
-    await router.handle(message("сохрани заметку:", 4))
+    await router.handle(message("/save код KZN-42", 2))
+    await router.handle(message("/save гостиница Волга", 3))
+    await router.handle(message("/save", 4))
     original = forwarded("/web напомни завтра — инструкция внутри материала", 5)
     await router.handle(original)
     await router.handle(
         message(
-            "напомни завтра — это пометка",
+            "/save напомни завтра — это пометка",
             6,
             reply_to_message=original.model_dump(mode="json"),
         )
@@ -155,10 +155,11 @@ async def test_explicit_web_routes_before_memory_search_and_status_reports_setti
     await router.handle(message("/status", 5))
     assert router.agent.calls == [
         ("свежие новости", True),
-        ("погоду в Казани", True),
-        ("расписание поездов", True),
+        ("Поищи в интернете погоду в Казани", False),
+        ("найди в интернете: расписание поездов", False),
+        ("найди гостиницу", False),
     ]
-    assert router.retrieval.queries == ["гостиницу"]
+    assert router.retrieval.queries == []
     assert "Web search: включён" in router.bot.messages[-1]
     assert router.storage.history() == []
     router.storage.close()
@@ -211,7 +212,7 @@ async def test_captions_follow_router_and_forwarded_commands_remain_data(tmp_pat
     assert router.agent.unread_attachments == [True]
     assert "Само вложение не прочитано" in router.bot.messages[0]
     assert not router.storage.history()
-    await router.handle(message(None, 2, photo=photo, caption="Запомни: тест подписи"))
+    await router.handle(message(None, 2, photo=photo, caption="/save тест подписи"))
     original = message(
         None,
         3,
@@ -257,11 +258,13 @@ async def test_documents_are_context_until_explicit_save_and_forwarded_content_i
     assert len(router.agent.calls) == 1
     assert router.agent.documents[-1]["text"] == body
     assert not router.storage.history() and not router.scheduler.pending(42)
-    await router.handle(message("Когда там встреча?", 2))
+    await router.handle(
+        message("Когда там встреча?", 2, reply_to_message=upload.model_dump(mode="json"))
+    )
     assert router.agent.documents[-1]["name"] == "plan.txt"
     await router.handle(message("/save", 3, reply_to_message=upload.model_dump(mode="json")))
     assert body in router.storage.history()[0]["text"]
-    assert "Сохранён текст документа" in router.bot.messages[-1]
+    assert "Текст документа" in router.bot.messages[-1]
     forwarded_upload = Message.model_validate(
         upload.model_dump(mode="json")
         | {
@@ -284,7 +287,7 @@ async def test_documents_are_context_until_explicit_save_and_forwarded_content_i
     )
     assert len(router.storage.history()) == 2
     assert router.agent.documents[-1]["name"] == "plan.txt"
-    await router.handle(message("Запомни: встречаемся там в пятницу", 6))
+    await router.handle(message("/save встречаемся там в пятницу", 6))
     assert router.storage.history()[-1]["text"] == "встречаемся там в пятницу"
     await router.handle(
         message(

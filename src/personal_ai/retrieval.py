@@ -17,8 +17,17 @@ class SearchHit:
     text: str
     created_at: str
     url: str | None
-    score: float = 0.0
+    score: float | None = None
     matched_by: tuple[str, ...] = ()
+    chunk_id: int | None = None
+    title: str | None = None
+    bm25_rank: int | None = None
+    vector_rank: int | None = None
+    cosine_distance: float | None = None
+
+    @property
+    def rrf_score(self):
+        return self.score
 
 
 def vector_blob(vector: list[float]) -> bytes:
@@ -36,6 +45,13 @@ class Retrieval:
         self.embedder = embedder
         self.lock = asyncio.Lock()
         self._generation = 0
+        self.query_timeout = 3.0
+        self.last_search = {
+            "mode": None,
+            "candidate_count": 0,
+            "result_count": 0,
+            "candidates": [],
+        }
         self._dimension = int(storage.get_meta("embedding_dimension") or 0)
         self.status = "pending"
         self.degraded_reason: str | None = (
@@ -141,6 +157,7 @@ class Retrieval:
         pool = min(40, limit * 5)
         tokens = re.findall(r"\w+", query, re.UNICODE)[:24]
         ranks: dict[str, list[int]] = {"lexical": [], "semantic": []}
+        distances = {}
         if tokens:
             match = " OR ".join('"' + token.replace('"', '""') + '"' for token in tokens)
             ranks["lexical"] = [
@@ -154,28 +171,28 @@ class Retrieval:
         generation = self._generation
         if self._dimension and self.status != "incompatible":
             try:
-                vectors = await self.embedder.embed([query], query=True)
-                async with self.lock:
-                    if generation == self._generation and self.status != "incompatible":
-                        if len(vectors) != 1 or len(vectors[0]) != self._dimension:
-                            self._incompatible()
-                        else:
-                            blob = vector_blob(vectors[0])
-                            ranks["semantic"] = [
-                                row[0]
-                                for row in self.storage.conn.execute(
+                async with asyncio.timeout(self.query_timeout):
+                    vectors = await self.embedder.embed([query], query=True)
+                    async with self.lock:
+                        if generation == self._generation and self.status != "incompatible":
+                            if len(vectors) != 1 or len(vectors[0]) != self._dimension:
+                                self._incompatible()
+                            else:
+                                blob = vector_blob(vectors[0])
+                                rows = self.storage.conn.execute(
                                     "SELECT rowid,distance FROM chunk_vectors "
                                     "WHERE embedding MATCH ? AND k=? ORDER BY distance",
                                     (blob, pool),
                                 ).fetchall()
-                            ]
-                            pending = self.storage.conn.execute(
-                                "SELECT count(*) FROM chunks WHERE index_status!='indexed'"
-                            ).fetchone()[0]
-                            self.status = "pending" if pending else "ready"
-                            self.degraded_reason = (
-                                "Часть заметок ждёт индексации." if pending else None
-                            )
+                                ranks["semantic"] = [row[0] for row in rows]
+                                distances = {row[0]: row[1] for row in rows}
+                                pending = self.storage.conn.execute(
+                                    "SELECT count(*) FROM chunks WHERE index_status!='indexed'"
+                                ).fetchone()[0]
+                                self.status = "pending" if pending else "ready"
+                                self.degraded_reason = (
+                                    "Часть заметок ждёт индексации." if pending else None
+                                )
             except Exception:
                 if generation == self._generation and self.status != "incompatible":
                     self.status = "fts_only"
@@ -188,37 +205,51 @@ class Retrieval:
                 sources.setdefault(chunk_id, []).append(source)
         hits = []
         seen = set()
+        lexical_ranks = {chunk: rank for rank, chunk in enumerate(ranks["lexical"], 1)}
+        vector_ranks = {chunk: rank for rank, chunk in enumerate(ranks["semantic"], 1)}
+        self.last_search = {
+            "mode": "hybrid" if ranks["semantic"] else "fts",
+            "candidate_count": len(scores),
+            "result_count": 0,
+            "candidates": [
+                {
+                    "chunk_id": chunk_id,
+                    "bm25_rank": lexical_ranks.get(chunk_id),
+                    "vector_rank": vector_ranks.get(chunk_id),
+                    "cosine_distance": distances.get(chunk_id),
+                    "rrf_score": scores[chunk_id],
+                    "matched_by": sources[chunk_id],
+                }
+                for chunk_id in sorted(scores, key=lambda key: (-scores[key], key))
+            ],
+        }
         for chunk_id in sorted(scores, key=lambda key: (-scores[key], key)):
             row = self.storage.conn.execute(
-                "SELECT c.note_id,c.text,n.created_at,n.url,n.reply_to_note_id "
+                "SELECT c.note_id,c.text,n.created_at,n.url,n.text AS note_text "
                 "FROM chunks c JOIN notes n ON n.id=c.note_id WHERE c.id=?",
                 (chunk_id,),
             ).fetchone()
             if not row or row["note_id"] in seen:
                 continue
             seen.add(row["note_id"])
-            # A reply's source is useful context even if only the annotation matched.
-            text = row["text"]
-            if row["reply_to_note_id"]:
-                parent = self.storage.conn.execute(
-                    "SELECT text FROM notes WHERE id=?", (row["reply_to_note_id"],)
-                ).fetchone()
-                if parent:
-                    text += (
-                        f"\nИсходная заметка #{row['reply_to_note_id']}: {parent['text'][:1200]}"
-                    )
             hits.append(
                 SearchHit(
                     row["note_id"],
-                    text,
+                    row["text"],
                     row["created_at"],
                     row["url"],
                     scores[chunk_id],
                     tuple(sources[chunk_id]),
+                    chunk_id,
+                    row["note_text"].splitlines()[0][:120] or f"Заметка {row['note_id']}",
+                    lexical_ranks.get(chunk_id),
+                    vector_ranks.get(chunk_id),
+                    distances.get(chunk_id),
                 )
             )
             if len(hits) >= limit:
                 break
+        self.last_search["result_count"] = len(hits)
         return hits
 
     async def reindex(self) -> int:

@@ -99,13 +99,15 @@ async def run(settings, storage, embedder):
         web_search = WebSearch(
             settings.web_search_enabled,
             settings.web_search_timeout,
-            query_model=model,
         )
+        agent = Agent(storage, retrieval, model, web_search, scheduler)
+        if settings.proactive_review_enabled:
+            scheduler.reviewer = agent.review
         app = TelegramApp(
             settings,
             storage,
             retrieval,
-            Agent(storage, retrieval, model, web_search),
+            agent,
             scheduler,
             bot,
             gate,

@@ -1,16 +1,14 @@
 import asyncio
-import re
 import secrets
 import time
-from datetime import datetime
+from contextlib import asynccontextmanager, suppress
 from io import BytesIO
 from pathlib import PurePosixPath
-from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher
-from aiogram.types import Message
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import CallbackQuery, Message
 
-from personal_ai.agent import sources_text
 from personal_ai.documents import (
     MAX_FILE_BYTES,
     SUPPORTED_SUFFIXES,
@@ -18,12 +16,14 @@ from personal_ai.documents import (
     extract_document,
 )
 from personal_ai.models import ModelUnavailable
+from personal_ai.renderer import render
+from personal_ai.results import Result, note_source
 from personal_ai.scheduler import parse_reminder
 
 HELP = """Помощник готов.
 Пишите обычным текстом для диалога. Он не сохраняется как заметка.
 /save текст — сохранить (или «запомни …», «сохрани заметку: …»)
-Пересланный текст сохраняется. Пометку к сохранённой пересылке отправьте через Reply.
+Пересланный текст сохраняется. Пометка к пересылке: /save текст через Reply.
 /search запрос — найти (или «найди запрос»)
 /ask вопрос — спросить (или «вопрос: …»); обычный текст делает то же самое
 /web запрос — поиск в интернете (или «поищи в интернете …», «найди в интернете …»)
@@ -134,6 +134,17 @@ class OwnerGate:
             return True, True
         return False, False
 
+    def authorize_callback(self, query):
+        message = query.message
+        return bool(
+            isinstance(message, Message)
+            and message.chat.type == "private"
+            and self.owner_id is not None
+            and query.from_user.id == self.owner_id
+            and not query.from_user.is_bot
+            and str(message.chat.id) == self.storage.get_meta("owner_chat_id")
+        )
+
 
 class TelegramApp:
     def __init__(self, settings, storage, retrieval, agent, scheduler, bot, gate):
@@ -148,13 +159,112 @@ class TelegramApp:
         storage.conn.commit()
 
     async def reply(self, message, text):
-        # Telegram plain text: память не управляет HTML/Markdown-разметкой.
-        for start in range(0, len(text), 3800):
-            await self.bot.send_message(
-                chat_id=message.chat.id,
-                text=text[start : start + 3800],
-                message_thread_id=message.message_thread_id,
+        result = text if isinstance(text, Result) else Result(text)
+        payload = result.snapshot()
+        payload["thread_id"] = message.message_thread_id
+        self.storage.save_trace(
+            result.trace_id, payload, message.chat.id, self.gate.owner_id, message.message_thread_id
+        )
+        html, markup = render(payload)
+        sent = await self.bot.send_message(
+            chat_id=message.chat.id,
+            text=html,
+            parse_mode="HTML",
+            reply_markup=markup,
+            message_thread_id=message.message_thread_id,
+            disable_web_page_preview=True,
+        )
+        if sent is not None:
+            self.storage.bind_trace(result.trace_id, sent.message_id)
+            self.storage.record_message(
+                message.chat.id, sent.message_id, "assistant", result.text, message.message_id
             )
+        return sent
+
+    @asynccontextmanager
+    async def typing(self, message):
+        async def pulse():
+            while True:
+                with suppress(Exception):
+                    await self.bot.send_chat_action(
+                        chat_id=message.chat.id,
+                        action="typing",
+                        message_thread_id=message.message_thread_id,
+                    )
+                await asyncio.sleep(4)
+
+        task = asyncio.create_task(pulse())
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def callback(self, query: CallbackQuery):
+        message = query.message
+        if not self.gate.authorize_callback(query):
+            await query.answer("Недоступно")
+            return
+        parts = (query.data or "").split(":")
+        if (
+            len(parts) != 3
+            or parts[0] not in {"ans", "src", "dbg", "note", "cancel"}
+            or not parts[2].isdigit()
+        ):
+            await query.answer("Кнопка недоступна")
+            return
+        mode, trace, page = parts
+        payload = self.storage.get_trace(
+            trace, message.chat.id, query.from_user.id, message.message_id
+        )
+        if not payload or payload.get("thread_id") != message.message_thread_id:
+            await query.answer("Этот ответ уже недоступен. Задайте вопрос повторно.")
+            return
+        await query.answer()
+        actions = payload.get("executed_actions", [])
+        reminder = next(
+            (a for a in actions if a.get("action") == "create_reminder" and a.get("success")), None
+        )
+        if mode == "cancel":
+            if reminder is None:
+                return
+            self.scheduler.cancel(reminder["id"], message.chat.id)
+            mode = "ans"
+        if reminder:
+            row = self.scheduler.get(reminder["id"], message.chat.id)
+            if row is None or row["status"] != "pending":
+                payload = payload | {
+                    "kind": "cancelled",
+                    "executed_actions": [],
+                    "text": "Напоминание отменено."
+                    if row and row["status"] == "cancelled"
+                    else "Напоминание больше не активно.",
+                }
+        if mode == "note":
+            note = next(
+                (a for a in actions if a.get("action") == "save_note" and a.get("success")), None
+            )
+            row = (
+                self.storage.conn.execute(
+                    "SELECT text FROM notes WHERE id=? AND chat_id=?", (note["id"], message.chat.id)
+                ).fetchone()
+                if note
+                else None
+            )
+            payload = payload | {"note_text": row[0] if row else "Запись недоступна."}
+        html, markup = render(payload, mode, int(page))
+        try:
+            await self.bot.edit_message_text(
+                chat_id=message.chat.id,
+                message_id=message.message_id,
+                text=html,
+                parse_mode="HTML",
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in exc.message.lower():
+                raise
 
     def mark_command(self, message):
         cursor = self.storage.conn.execute(
@@ -174,6 +284,15 @@ class TelegramApp:
         kind = message.content_type
         if kind not in USER_CONTENT_TYPES:
             return
+        self.storage.record_message(
+            message.chat.id,
+            message.message_id,
+            "user",
+            message.text or message.caption or "",
+            message.reply_to_message.message_id if message.reply_to_message else None,
+            forwarded=bool(message.forward_origin),
+            created_at=message.date,
+        )
         if message.document and await self.handle_document(message):
             return
         text = message.text or message.caption or ""
@@ -198,64 +317,16 @@ class TelegramApp:
             return
         original = message.reply_to_message
         current_document = self.storage.get_document(message.chat.id, message.message_id)
-        if (
-            original
-            and original.forward_origin
-            and not original.document
-            and current_document is None
-            and not text.startswith("/")
-            and self.storage.conn.execute(
-                "SELECT 1 FROM notes WHERE chat_id=? AND message_id=?",
-                (message.chat.id, original.message_id),
-            ).fetchone()
-        ):
-            await self.save(message, text)
-            return
         document = current_document
         if document is None and original:
             document = self.storage.get_document(message.chat.id, original.message_id)
         direct_document = document
-        if (
-            document is None
-            and not (original and original.document)
-            and re.search(
-                r"файл|документ|\bтам\b|в\s+н[её]м|из\s+него",
-                text,
-                re.IGNORECASE,
-            )
-        ):
-            document = self.storage.get_document(message.chat.id)
         if original and original.content_type in USER_CONTENT_TYPES - {"text"}:
             unread_attachment = document is None
         command, _, argument = text.partition(" ")
         command = command.split("@", 1)[0].lower()
         if not command.startswith("/"):
-            lowered = text.lower()
-            save = re.fullmatch(
-                r"(?:пожалуйста\s+)?(?:запомни|сохрани)(?:\s+заметку)?"
-                r"(?:\s*[:,]\s*|\s+|$)(.*)",
-                text,
-                re.IGNORECASE | re.DOTALL,
-            )
-            web = re.fullmatch(
-                r"(?:поищи|найди)\s+в\s+интернете(?:\s*:\s*|\s+|$)(.*)",
-                text,
-                re.IGNORECASE | re.DOTALL,
-            )
-            if save:
-                command, argument = "/save", save.group(1).strip()
-            elif web:
-                command, argument = "/web", web.group(1).strip()
-            elif lowered.startswith("найди "):
-                command, argument = "/search", text[6:]
-            elif lowered.startswith("вопрос:"):
-                command, argument = "/ask", text[7:].strip()
-            elif lowered.startswith("напомни "):
-                command, argument = "/remind", text[8:]
-            elif lowered.startswith("отмени напоминание "):
-                command, argument = "/cancel", text[len("отмени напоминание ") :]
-            else:
-                command, argument = "/ask", text
+            command, argument = "/ask", text
         if command == "/save":
             file_reference = argument.strip().lower() in {
                 "файл",
@@ -307,24 +378,15 @@ class TelegramApp:
             if not argument.strip():
                 await self.reply(message, f"После {command} нужен вопрос или запрос.")
                 return
-            if self.ask_lock.locked():
-                await self.reply(
-                    message,
-                    "Предыдущий запрос ещё обрабатывается. Попробуйте чуть позже.",
-                )
-                return
-            async with self.ask_lock:
-                await self.reply(
-                    message,
-                    {"/ask": "Думаю…", "/search": "Ищу в памяти…", "/web": "Ищу в интернете…"}[
-                        command
-                    ],
-                )
+            async with self.ask_lock, self.typing(message):
                 try:
                     if command == "/ask":
                         result = await self.agent.ask(
                             argument,
                             unread_attachment=unread_attachment,
+                            chat_id=message.chat.id,
+                            message_id=message.message_id,
+                            thread_id=message.message_thread_id,
                             **({"document": document} if document else {}),
                         )
                     elif command == "/web":
@@ -332,16 +394,24 @@ class TelegramApp:
                             argument,
                             force_web=True,
                             unread_attachment=unread_attachment,
+                            chat_id=message.chat.id,
+                            message_id=message.message_id,
+                            thread_id=message.message_thread_id,
                             **({"document": document} if document else {}),
                         )
                     else:
                         hits = await self.retrieval.search(argument[:500])
-                        result = sources_text(hits) if hits else "Ничего не найдено."
-                        if self.retrieval.degraded_reason:
-                            result += "\n" + self.retrieval.degraded_reason
+                        result = Result(
+                            "Нашёл записи в памяти." if hits else "Ничего не найдено.",
+                            sources=[note_source(h) for h in hits],
+                            debug=getattr(self.retrieval, "last_search", {}),
+                        )
                     await self.reply(message, result)
-                except ModelUnavailable as exc:
-                    await self.reply(message, f"{exc}. Сохранённые заметки доступны через /search.")
+                except ModelUnavailable:
+                    await self.reply(
+                        message,
+                        "Модель сейчас не ответила. Сохранённые записи доступны через /search.",
+                    )
         elif command == "/remind":
             try:
                 due, body = parse_reminder(argument, self.settings.timezone)
@@ -352,24 +422,21 @@ class TelegramApp:
                     message.message_thread_id,
                     source_key=f"telegram:{message.chat.id}:{message.message_id}",
                 )
-                local = due.astimezone(ZoneInfo(self.settings.timezone))
+                row = self.scheduler.get(reminder_id, message.chat.id)
                 await self.reply(
                     message,
-                    (
-                        f"Напоминание #{reminder_id}: {body}\n"
-                        f"{local:%Y-%m-%d %H:%M:%S} ({self.settings.timezone})"
+                    Result(
+                        "🔔 Напоминание создано\n" + self.agent.reminder_text(row),
+                        "reminder",
+                        [{"success": True, "action": "create_reminder", "id": reminder_id}],
                     ),
                 )
             except ValueError as exc:
                 await self.reply(message, str(exc))
         elif command == "/reminders":
             rows = self.scheduler.pending(message.chat.id)
-            zone = ZoneInfo(self.settings.timezone)
             result = "\n".join(
-                f"#{row['id']} "
-                f"{datetime.fromisoformat(row['due_at']).astimezone(zone):%Y-%m-%d %H:%M} — "
-                f"{row['text']}" + (" (ежедневно)" if row["recurring"] else "")
-                for row in rows
+                f"ID {row['id']}: " + self.agent.reminder_text(dict(row)) for row in rows
             )
             await self.reply(message, result or "Активных напоминаний нет.")
         elif command == "/cancel":
@@ -417,19 +484,20 @@ class TelegramApp:
             message.reply_to_message.message_id if message.reply_to_message else None,
             forwarded=forwarded,
         )
-        if not created:
-            await self.reply(message, f"Уже сохранено: #{note_id}.")
-            return
-        result = f"Сохранено: #{note_id}."
-        if message.caption and not message.text:
-            result += " Сохранена только подпись; само вложение не прочитано."
-        if message.reply_to_message:
-            result += " Пометка связана с исходником, если он был сохранён."
-        if self.retrieval.status in {"fts_only", "incompatible"}:
-            result += " Доступен поиск по словам; семантический индекс недоступен."
-        else:
-            result += " Поиск по словам доступен сразу, семантический индекс обновляется."
-        await self.reply(message, result)
+        title = text[:160]
+        detail = (
+            "\nСохранена только подпись; само вложение не прочитано."
+            if message.caption and not message.text
+            else ""
+        )
+        await self.reply(
+            message,
+            Result(
+                ("✓ Сохранено" if created else "✓ Уже сохранено") + "\n" + title + detail,
+                "saved",
+                [{"success": True, "action": "save_note", "id": note_id}],
+            ),
+        )
 
     async def handle_document(self, message):
         """Скачать/прочитать только после OwnerGate; файл не становится командой или заметкой."""
@@ -464,9 +532,8 @@ class TelegramApp:
             return True
         cached = self.storage.get_document(message.chat.id, message.message_id)
         if cached is None:
-            await self.reply(message, "Получил файл. Извлекаю текст…")
             try:
-                async with self.document_lock:
+                async with self.document_lock, self.typing(message):
                     with LimitedBuffer() as buffer:
                         await self.bot.download(file, destination=buffer, timeout=30)
                         parsed = await asyncio.wait_for(
@@ -525,10 +592,12 @@ class TelegramApp:
         )
         await self.reply(
             message,
-            (
-                f"Сохранён текст документа {document['name']}: #{note_id}."
-                if created
-                else f"Уже сохранено: #{note_id}."
+            Result(
+                ("✓ Сохранено" if created else "✓ Уже сохранено")
+                + "\nТекст документа "
+                + document["name"],
+                "saved",
+                [{"success": True, "action": "save_note", "id": note_id}],
             ),
         )
 
@@ -554,10 +623,19 @@ async def poll(app: TelegramApp, bot: Bot):
             # Не печатать update, содержимое сообщения, URL API или traceback с токеном.
             print("Ошибка обработки Telegram; данные и секреты не выводятся.", flush=True)
 
+    async def safe_callback(query: CallbackQuery):
+        try:
+            await app.callback(query)
+        except Exception:
+            with suppress(Exception):
+                await query.answer("Не удалось открыть ответ. Попробуйте ещё раз.")
+            print("Ошибка callback; данные и секреты не выводятся.", flush=True)
+
     dispatcher.message.register(safe_handle)
+    dispatcher.callback_query.register(safe_callback)
     await dispatcher.start_polling(
         bot,
-        allowed_updates=["message"],
+        allowed_updates=["message", "callback_query"],
         handle_as_tasks=True,
         tasks_concurrency_limit=16,
     )
