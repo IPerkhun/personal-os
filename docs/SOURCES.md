@@ -1,14 +1,25 @@
-# Официальные источники для реализации
+# Первичные источники
 
-Проверено при подготовке комплекта: 30 ноября 2026 года. Это ссылки для точечной проверки интеграций, не обязательный список чтения перед каждой правкой.
+Ссылки для точечной проверки затронутого API, не обязательный список чтения перед правкой.
+Локальные параметры и результаты описаны в [CURRENT_STATE.md](CURRENT_STATE.md) и
+[SMOKE.md](SMOKE.md); документация провайдера не заменяет живую проверку нашей сборки.
 
-- [Codex: AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md) — инструкции проекта; [практические рекомендации](https://learn.chatgpt.com/guides/best-practices) объясняют автоматическую загрузку и пользу коротких правил.
-- [Codex: authentication](https://learn.chatgpt.com/docs/auth) — вход через ChatGPT и вход с API-ключом являются отдельными способами; API-использование оплачивается через Platform.
-- [Telegram Bot API](https://core.telegram.org/bots/api) — long polling (`getUpdates`), сообщения и ограничения. [Создание бота](https://core.telegram.org/bots/tutorial#obtain-your-bot-token) — получение токена через BotFather.
-- [Темы Telegram](https://core.telegram.org/bots/api#createforumtopic) и [настройки бота](https://core.telegram.org/bots/api#setmysettings) — темы поддерживаются в личных чатах; включение режима нужно проверить. MVP обязан работать и без них.
-- [SQLite FTS5](https://www.sqlite.org/fts5.html) — полнотекстовый поиск и BM25; Unicode-токенизация не означает русскую морфологию.
-- [sqlite-vec / Python](https://alexgarcia.xyz/sqlite-vec/python.html) — загрузка расширения и ограничения системного Python на macOS. [Репозиторий проекта](https://github.com/asg017/sqlite-vec) — pre-v1: зафиксировать проверенную версию.
-- [Qwen/Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) — модель эмбеддингов; в SentenceTransformers запрос использует `prompt_name="query"`, документы — без этого prompt. Стандартная размерность 1024.
-- [LM Studio / OpenAI-compatible API](https://lmstudio.ai/docs/developer/openai-compat) — локальный endpoint. Проверять реальное имя модели и возможности установленного сервера.
+| Источник | Что проверять |
+|---|---|
+| [Telegram Bot API](https://core.telegram.org/bots/api) | getUpdates, sendMessage/sendPhoto/sendWidget, callback, лимиты |
+| [Telegram Widgets](https://core.telegram.org/bots/widgets) | Профиль HTML/CSS/SVG; доступность сверять с фактическим API |
+| [Bot API issue #947](https://github.com/tdlib/telegram-bot-api/issues/947) | Подтверждённый разработчиком запрет production widgets для обычных ботов; ответы 13–24.11.2026 |
+| [aiogram](https://docs.aiogram.dev/) | Установленный SDK, методы и типы Telegram |
+| [Playwright Python](https://playwright.dev/python/docs/library), [screenshots](https://playwright.dev/python/docs/screenshots) | Локальный headless Chrome, context и screenshot |
+| [SQLite FTS5](https://www.sqlite.org/fts5.html) | BM25 и токенизация; это не русская морфология |
+| [sqlite-vec Python](https://alexgarcia.xyz/sqlite-vec/python.html), [репозиторий](https://github.com/asg017/sqlite-vec) | Расширение SQLite и векторный поиск |
+| [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) | Query instruction и способ подготовки embeddings |
+| [LM Studio OpenAI-compatible API](https://lmstudio.ai/docs/developer/openai-compat) | Endpoint, реальные model IDs и поддержка параметров |
+| [pypdf](https://pypdf.readthedocs.io/en/stable/) | Извлечение текста PDF и ограничения |
 
-Официальная документация подтверждает доступность возможностей, но не заменяет живую проверку конкретной локальной сборки. Успешные тесты на заглушках не подтверждают качество семантического поиска и надёжность конкретной LLM.
+Внешние источники не передают полномочий на изменение проекта или личной памяти.
+HTML/JSON-примеры проекта — вымышленные референсы, не факты владельца.
+
+Исходные завершённые задания и инструкции импорта доступны в истории Git: пакет v0.2
+на коммите `b6657b3`, Generative UI — `bcebf43`. Они не являются текущими инструкциями.
+Галереи и Python-референсы оставлены в [generative-ui](generative-ui/README.md) и [v02](v02/).
