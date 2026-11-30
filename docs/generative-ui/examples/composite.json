@@ -1,0 +1,48 @@
+{
+  "text": "Вот твой текущий прогресс.",
+  "components": [
+    {
+      "type": "metrics_grid",
+      "title": "Тренировки",
+      "items": [
+        {
+          "label": "Посещено всего",
+          "value": 8
+        },
+        {
+          "label": "Осталось",
+          "value": 5
+        },
+        {
+          "label": "Вес",
+          "value": 73,
+          "unit": "кг"
+        }
+      ]
+    },
+    {
+      "type": "progress",
+      "title": "Абонемент в зал",
+      "current": 7,
+      "total": 12,
+      "unit": "тренировок"
+    },
+    {
+      "type": "calendar",
+      "title": "Ноябрь 2026",
+      "month": "2026-11",
+      "days": [
+        11,
+        13,
+        16,
+        20,
+        23,
+        25,
+        27,
+        30
+      ],
+      "legend": "Посещения"
+    }
+  ],
+  "source_ids": []
+}

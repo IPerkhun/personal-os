@@ -1,0 +1,14 @@
+[
+  {"type":"metric","title":"Текущий вес","value":73,"unit":"кг","detail":"+2 кг за месяц"},
+  {"type":"progress","title":"Абонемент в зал","current":7,"total":12,"unit":"тренировок"},
+  {"type":"metrics_grid","title":"Эксперимент A/B","items":[{"label":"Control","value":6.4,"unit":"%"},{"label":"Treatment","value":8.9,"unit":"%"},{"label":"Uplift","value":39.1,"unit":"%"},{"label":"Δ конверсии","value":2.5,"unit":"п.п."}]},
+  {"type":"line_chart","title":"Динамика веса","unit":"кг","points":[{"label":"1 ноя","value":71},{"label":"5 ноя","value":71.5},{"label":"10 ноя","value":71.2},{"label":"15 ноя","value":72.6},{"label":"20 ноя","value":72.3},{"label":"25 ноя","value":73},{"label":"30 ноя","value":73}]},
+  {"type":"checklist","title":"Personal OS v0.2","items":[{"label":"Получить токен Telegram","done":true},{"label":"Подключить Qwen","done":true},{"label":"Настроить память","done":false},{"label":"Доработать UX","done":false}]},
+  {"type":"timeline","title":"Ремонт квартиры","items":[{"label":"Черновые работы","status":"done"},{"label":"Покраска стен","status":"active"},{"label":"Установка дверей","status":"planned"}]},
+  {"type":"calendar","title":"Декабрь 2026","month":"2026-12","days":[2,4,7,9,11,14,16,18],"legend":"Запланированные занятия"},
+  {"type":"reminder","title":"Обзор недели","time":"18:00","schedule":"Каждое воскресенье · МСК","detail":"Анализ открытых задач и проектов"},
+  {"type":"breakdown","title":"Расходы за месяц","unit":"₽","items":[{"label":"Дом","value":33800},{"label":"Продукты","value":23660},{"label":"Спорт","value":16900},{"label":"Прочее","value":10140}]},
+  {"type":"comparison","title":"Сравнение вариантов","columns":["Локально","Облако"],"rows":[{"label":"Оплата","values":["Электричество","За токены"]},{"label":"Приватность","values":["Локальный inference","Зависит от API"]},{"label":"24/7","values":["Пока Mac включён","Если бот на сервере"]}]},
+  {"type":"bar_chart","title":"Активность по проектам","unit":"записей","items":[{"label":"Personal OS","value":18},{"label":"Работа","value":14},{"label":"Ремонт","value":8},{"label":"Спорт","value":5}]},
+  {"type":"knowledge","title":"Agentic RAG — подходы к реализации","summary":"Оркестрация инструментов, многошаговый retrieval и долговременная память.","tags":["#rag","#agents","#ml"],"detail":"Проект: Personal OS · 30 ноября"}
+]

@@ -1,0 +1,261 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Personal OS · Widget Gallery</title><style>
+body{margin:0;color:var(--tg-theme-text-color,#19232f);font:15px system-ui,sans-serif} .w{padding:12px 14px 16px;overflow-wrap:anywhere}.h{font-weight:650;font-size:16px;margin:0 0 12px}.muted{color:var(--tg-theme-hint-color,#687789);font-size:12px}.big{font-size:30px;font-weight:650;line-height:1.25; font-variant-numeric:tabular-nums}.med{font-size:20px;font-weight:650}.row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.cell{background:var(--tg-theme-secondary-bg-color,#f1f4f7);padding:9px;border-radius:8px}.track{background:var(--tg-theme-secondary-bg-color,#e5e9ee);height:8px;border-radius:8px;overflow:hidden;margin:9px 0}.fill{height:100%;background:var(--tg-theme-button-color,#299bd8);border-radius:8px}.sep{border-top:1px solid var(--tg-theme-section-separator-color,#dce3e9);padding-top:8px;margin-top:10px}.accent{color:var(--tg-theme-link-color,#237db5)}.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;text-align:center}.day{padding:5px 0;border-radius:6px;font-size:13px}.marked{background:var(--tg-theme-button-color,#299bd8);color:var(--tg-theme-button-text-color,#fff)}.done{text-decoration:line-through;color:var(--tg-theme-hint-color,#687789)}.pill{border-radius:5px;padding:3px 6px;background:var(--tg-theme-secondary-bg-color,#f1f4f7);font-size:11px}.axis{fill:currentColor;font-size:11px}.rule{stroke:currentColor;stroke-opacity:.16}.trend{fill:none;stroke:var(--tg-theme-button-color,#299bd8);stroke-width:2.4;stroke-linejoin:round;stroke-linecap:round}.dot{fill:var(--tg-theme-button-color,#299bd8)}svg{width:100%;height:auto;display:block} table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:6px 4px;text-align:left;border-bottom:1px solid var(--tg-theme-section-separator-color,#e1e6ec)}th{font-weight:650}p{margin:6px 0} .segments{display:flex;height:10px;overflow:hidden;border-radius:5px;margin:10px 0}.key{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
+</style><style>
+:root{--tg-theme-text-color:#182633;--tg-theme-hint-color:#647585;--tg-theme-secondary-bg-color:#edf2f6;--tg-theme-button-color:#299bd8;--tg-theme-button-text-color:#fff;--tg-theme-section-separator-color:#dbe4e9;--tg-theme-link-color:#237db5;--bubble:#fff;--page:#e7edf0;--chat:#c9ddc0} :root[data-dark]{--tg-theme-text-color:#e8eef4;--tg-theme-hint-color:#a4b1bc;--tg-theme-secondary-bg-color:#2a3947;--tg-theme-button-color:#53a8df;--tg-theme-button-text-color:#102330;--tg-theme-section-separator-color:#344454;--tg-theme-link-color:#77c6fa;--bubble:#1d2c3a;--page:#14212c;--chat:#243f3d} body{background:var(--page);padding:24px;max-width:1240px;margin:auto} header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:22px} h1{font-size:27px;letter-spacing:-.5px;margin:0 0 7px} header p{max-width:680px} .gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(285px,1fr));gap:14px;align-items:start}.demo{background:var(--chat);padding:14px;border-radius:15px;min-width:0}.tag{font:12px ui-monospace,monospace;color:var(--tg-theme-text-color);margin:0 0 8px}.bubble{background:var(--bubble);border-radius:12px;overflow:hidden}.ask{background:var(--bubble);padding:8px 12px;border-radius:10px;margin:0 0 10px 20%;font-size:13px} .btn,button{font:inherit;color:var(--tg-theme-text-color);background:var(--bubble);border:1px solid var(--tg-theme-section-separator-color);padding:8px 12px;border-radius:9px;cursor:pointer}.demo details{margin-top:8px;background:var(--bubble);border-radius:8px;padding:8px 10px}.demo summary{font-size:13px;cursor:pointer}.demo pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}.composite{max-width:500px;margin:18px auto}.note{font-size:12px;color:var(--tg-theme-hint-color);margin-top:10px} h2{font-size:19px;margin-top:30px} .actions{display:flex;gap:6px;margin-top:6px}.actions button{flex:1;font-size:12px} @media(max-width:420px){body{padding:12px}.gallery{grid-template-columns:1fr}} </style><body><header><div><h1>Personal OS · Generative UI</h1><p>12 универсальных шаблонов. Нажми на JSON-контракт под любой карточкой. Все данные демонстрационные.</p></div><button onclick="document.documentElement.toggleAttribute('data-dark')">Светлая / тёмная тема</button></header><main class="gallery"><section class="demo"><div class="tag">01 · metric</div><div class="ask">Какой у меня вес?</div><div class="bubble"><div class="w"><div class="h">Текущий вес</div><div class="big">73 <span class="muted">кг</span></div><div class="muted">+2 кг за месяц</div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;metric&quot;,
+  &quot;title&quot;: &quot;Текущий вес&quot;,
+  &quot;value&quot;: 73,
+  &quot;unit&quot;: &quot;кг&quot;,
+  &quot;detail&quot;: &quot;+2 кг за месяц&quot;
+}</pre></details></section><section class="demo"><div class="tag">02 · progress</div><div class="ask">Сколько осталось занятий?</div><div class="bubble"><div class="w"><div class="h">Абонемент в зал</div><div class="row"><span><span class="big">7 / 12</span></span><span><span class="muted">58%</span></span></div><div class="track"><div class="fill" style="width:58.33%"></div></div><div class="muted">Осталось 5 тренировок</div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;progress&quot;,
+  &quot;title&quot;: &quot;Абонемент в зал&quot;,
+  &quot;current&quot;: 7,
+  &quot;total&quot;: 12,
+  &quot;unit&quot;: &quot;тренировок&quot;
+}</pre></details></section><section class="demo"><div class="tag">03 · metrics_grid</div><div class="ask">Покажи итоги A/B</div><div class="bubble"><div class="w"><div class="h">Эксперимент A/B</div><div class="grid"><div class="cell"><div class="muted">Control</div><div class="med">6,4 <span class="muted">%</span></div></div><div class="cell"><div class="muted">Treatment</div><div class="med">8,9 <span class="muted">%</span></div></div><div class="cell"><div class="muted">Uplift</div><div class="med">39,1 <span class="muted">%</span></div></div><div class="cell"><div class="muted">Δ конверсии</div><div class="med">2,5 <span class="muted">п.п.</span></div></div></div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;metrics_grid&quot;,
+  &quot;title&quot;: &quot;Эксперимент A/B&quot;,
+  &quot;items&quot;: [
+    {
+      &quot;label&quot;: &quot;Control&quot;,
+      &quot;value&quot;: 6.4,
+      &quot;unit&quot;: &quot;%&quot;
+    },
+    {
+      &quot;label&quot;: &quot;Treatment&quot;,
+      &quot;value&quot;: 8.9,
+      &quot;unit&quot;: &quot;%&quot;
+    },
+    {
+      &quot;label&quot;: &quot;Uplift&quot;,
+      &quot;value&quot;: 39.1,
+      &quot;unit&quot;: &quot;%&quot;
+    },
+    {
+      &quot;label&quot;: &quot;Δ конверсии&quot;,
+      &quot;value&quot;: 2.5,
+      &quot;unit&quot;: &quot;п.п.&quot;
+    }
+  ]
+}</pre></details></section><section class="demo"><div class="tag">04 · line_chart</div><div class="ask">Как менялся вес?</div><div class="bubble"><div class="w"><div class="h">Динамика веса</div><div class="muted">кг · последовательность наблюдений</div><svg viewBox="0 0 308 146"><line class="rule" x1="48" x2="296" y1="14.0" y2="14.0"/><text class="axis" x="2" y="18.0">73,24</text><line class="rule" x1="48" x2="296" y1="66.0" y2="66.0"/><text class="axis" x="2" y="70.0">72</text><line class="rule" x1="48" x2="296" y1="118.0" y2="118.0"/><text class="axis" x="2" y="122.0">70,76</text><polyline class="trend" points="48.0,107.9 89.3,87.0 130.7,99.5 172.0,40.8 213.3,53.4 254.7,24.1 296.0,24.1"/><circle class="dot" cx="48.0" cy="107.9" r="2.8"/><circle class="dot" cx="89.3" cy="87.0" r="2.8"/><circle class="dot" cx="130.7" cy="99.5" r="2.8"/><circle class="dot" cx="172.0" cy="40.8" r="2.8"/><circle class="dot" cx="213.3" cy="53.4" r="2.8"/><circle class="dot" cx="254.7" cy="24.1" r="2.8"/><circle class="dot" cx="296.0" cy="24.1" r="2.8"/><text class="axis" x="48" y="139">1 ноя</text><text class="axis" x="296" y="139" text-anchor="end">30 ноя</text></svg><div class="muted">Последнее значение: 73</div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;line_chart&quot;,
+  &quot;title&quot;: &quot;Динамика веса&quot;,
+  &quot;unit&quot;: &quot;кг&quot;,
+  &quot;points&quot;: [
+    {
+      &quot;label&quot;: &quot;1 ноя&quot;,
+      &quot;value&quot;: 71
+    },
+    {
+      &quot;label&quot;: &quot;5 ноя&quot;,
+      &quot;value&quot;: 71.5
+    },
+    {
+      &quot;label&quot;: &quot;10 ноя&quot;,
+      &quot;value&quot;: 71.2
+    },
+    {
+      &quot;label&quot;: &quot;15 ноя&quot;,
+      &quot;value&quot;: 72.6
+    },
+    {
+      &quot;label&quot;: &quot;20 ноя&quot;,
+      &quot;value&quot;: 72.3
+    },
+    {
+      &quot;label&quot;: &quot;25 ноя&quot;,
+      &quot;value&quot;: 73
+    },
+    {
+      &quot;label&quot;: &quot;30 ноя&quot;,
+      &quot;value&quot;: 73
+    }
+  ]
+}</pre></details></section><section class="demo"><div class="tag">05 · checklist</div><div class="ask">Что осталось сделать?</div><div class="bubble"><div class="w"><div class="h">Personal OS v0.2</div><div class="muted">Выполнено 2 из 4</div><div class="track"><div class="fill" style="width:50.00%"></div></div><div class="row"><span class="done">✓ Получить токен Telegram</span></div><div class="row"><span class="done">✓ Подключить Qwen</span></div><div class="row"><span class="">○ Настроить память</span></div><div class="row"><span class="">○ Доработать UX</span></div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;checklist&quot;,
+  &quot;title&quot;: &quot;Personal OS v0.2&quot;,
+  &quot;items&quot;: [
+    {
+      &quot;label&quot;: &quot;Получить токен Telegram&quot;,
+      &quot;done&quot;: true
+    },
+    {
+      &quot;label&quot;: &quot;Подключить Qwen&quot;,
+      &quot;done&quot;: true
+    },
+    {
+      &quot;label&quot;: &quot;Настроить память&quot;,
+      &quot;done&quot;: false
+    },
+    {
+      &quot;label&quot;: &quot;Доработать UX&quot;,
+      &quot;done&quot;: false
+    }
+  ]
+}</pre></details></section><section class="demo"><div class="tag">06 · timeline</div><div class="ask">На каком этапе ремонт?</div><div class="bubble"><div class="w"><div class="h">Ремонт квартиры</div><div class="sep"><b>✓ Черновые работы</b><div class="muted">Завершено</div></div><div class="sep"><b>◉ Покраска стен</b><div class="muted">В процессе</div></div><div class="sep"><b>○ Установка дверей</b><div class="muted">Запланировано</div></div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;timeline&quot;,
+  &quot;title&quot;: &quot;Ремонт квартиры&quot;,
+  &quot;items&quot;: [
+    {
+      &quot;label&quot;: &quot;Черновые работы&quot;,
+      &quot;status&quot;: &quot;done&quot;
+    },
+    {
+      &quot;label&quot;: &quot;Покраска стен&quot;,
+      &quot;status&quot;: &quot;active&quot;
+    },
+    {
+      &quot;label&quot;: &quot;Установка дверей&quot;,
+      &quot;status&quot;: &quot;planned&quot;
+    }
+  ]
+}</pre></details></section><section class="demo"><div class="tag">07 · calendar</div><div class="ask">Когда тренировки в декабре?</div><div class="bubble"><div class="w"><div class="h">Декабрь 2026</div><div class="cal"><span class="muted">Пн</span><span class="muted">Вт</span><span class="muted">Ср</span><span class="muted">Чт</span><span class="muted">Пт</span><span class="muted">Сб</span><span class="muted">Вс</span><span></span><span class="day ">1</span><span class="day marked">2</span><span class="day ">3</span><span class="day marked">4</span><span class="day ">5</span><span class="day ">6</span><span class="day marked">7</span><span class="day ">8</span><span class="day marked">9</span><span class="day ">10</span><span class="day marked">11</span><span class="day ">12</span><span class="day ">13</span><span class="day marked">14</span><span class="day ">15</span><span class="day marked">16</span><span class="day ">17</span><span class="day marked">18</span><span class="day ">19</span><span class="day ">20</span><span class="day ">21</span><span class="day ">22</span><span class="day ">23</span><span class="day ">24</span><span class="day ">25</span><span class="day ">26</span><span class="day ">27</span><span class="day ">28</span><span class="day ">29</span><span class="day ">30</span><span class="day ">31</span></div><div class="muted">Запланированные занятия</div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;calendar&quot;,
+  &quot;title&quot;: &quot;Декабрь 2026&quot;,
+  &quot;month&quot;: &quot;2026-12&quot;,
+  &quot;days&quot;: [
+    2,
+    4,
+    7,
+    9,
+    11,
+    14,
+    16,
+    18
+  ],
+  &quot;legend&quot;: &quot;Запланированные занятия&quot;
+}</pre></details></section><section class="demo"><div class="tag">08 · reminder</div><div class="ask">Когда следующий обзор?</div><div class="bubble"><div class="w"><div class="h">Обзор недели</div><div class="big">18:00</div><p>Каждое воскресенье · МСК</p><div class="muted">Анализ открытых задач и проектов</div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;reminder&quot;,
+  &quot;title&quot;: &quot;Обзор недели&quot;,
+  &quot;time&quot;: &quot;18:00&quot;,
+  &quot;schedule&quot;: &quot;Каждое воскресенье · МСК&quot;,
+  &quot;detail&quot;: &quot;Анализ открытых задач и проектов&quot;
+}</pre></details></section><section class="demo"><div class="tag">09 · breakdown</div><div class="ask">На что ушли деньги?</div><div class="bubble"><div class="w"><div class="h">Расходы за месяц</div><div class="big">84 500 <span class="muted">₽</span></div><div class="segments"><div style="width:40.000%;background:#5689c5"></div><div style="width:28.000%;background:#49a486"></div><div style="width:20.000%;background:#d4a34b"></div><div style="width:12.000%;background:#9681c5"></div></div><div class="row"><span><span class="key" style="background:#5689c5"></span>Дом</span><span>33 800 ₽ · 40%</span></div><div class="row"><span><span class="key" style="background:#49a486"></span>Продукты</span><span>23 660 ₽ · 28%</span></div><div class="row"><span><span class="key" style="background:#d4a34b"></span>Спорт</span><span>16 900 ₽ · 20%</span></div><div class="row"><span><span class="key" style="background:#9681c5"></span>Прочее</span><span>10 140 ₽ · 12%</span></div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;breakdown&quot;,
+  &quot;title&quot;: &quot;Расходы за месяц&quot;,
+  &quot;unit&quot;: &quot;₽&quot;,
+  &quot;items&quot;: [
+    {
+      &quot;label&quot;: &quot;Дом&quot;,
+      &quot;value&quot;: 33800
+    },
+    {
+      &quot;label&quot;: &quot;Продукты&quot;,
+      &quot;value&quot;: 23660
+    },
+    {
+      &quot;label&quot;: &quot;Спорт&quot;,
+      &quot;value&quot;: 16900
+    },
+    {
+      &quot;label&quot;: &quot;Прочее&quot;,
+      &quot;value&quot;: 10140
+    }
+  ]
+}</pre></details></section><section class="demo"><div class="tag">10 · comparison</div><div class="ask">Сравни локальный и облачный режимы</div><div class="bubble"><div class="w"><div class="h">Сравнение вариантов</div><table><thead><tr><th></th><th>Локально</th><th>Облако</th></tr></thead><tbody><tr><th>Оплата</th><td>Электричество</td><td>За токены</td></tr><tr><th>Приватность</th><td>Локальный inference</td><td>Зависит от API</td></tr><tr><th>24/7</th><td>Пока Mac включён</td><td>Если бот на сервере</td></tr></tbody></table></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;comparison&quot;,
+  &quot;title&quot;: &quot;Сравнение вариантов&quot;,
+  &quot;columns&quot;: [
+    &quot;Локально&quot;,
+    &quot;Облако&quot;
+  ],
+  &quot;rows&quot;: [
+    {
+      &quot;label&quot;: &quot;Оплата&quot;,
+      &quot;values&quot;: [
+        &quot;Электричество&quot;,
+        &quot;За токены&quot;
+      ]
+    },
+    {
+      &quot;label&quot;: &quot;Приватность&quot;,
+      &quot;values&quot;: [
+        &quot;Локальный inference&quot;,
+        &quot;Зависит от API&quot;
+      ]
+    },
+    {
+      &quot;label&quot;: &quot;24/7&quot;,
+      &quot;values&quot;: [
+        &quot;Пока Mac включён&quot;,
+        &quot;Если бот на сервере&quot;
+      ]
+    }
+  ]
+}</pre></details></section><section class="demo"><div class="tag">11 · bar_chart</div><div class="ask">Сколько записей по проектам?</div><div class="bubble"><div class="w"><div class="h">Активность по проектам</div><div class="row"><span>Personal OS</span><span><b>18 записей</b></span></div><div class="track"><div class="fill" style="width:100.00%"></div></div><div class="row"><span>Работа</span><span><b>14 записей</b></span></div><div class="track"><div class="fill" style="width:77.78%"></div></div><div class="row"><span>Ремонт</span><span><b>8 записей</b></span></div><div class="track"><div class="fill" style="width:44.44%"></div></div><div class="row"><span>Спорт</span><span><b>5 записей</b></span></div><div class="track"><div class="fill" style="width:27.78%"></div></div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;bar_chart&quot;,
+  &quot;title&quot;: &quot;Активность по проектам&quot;,
+  &quot;unit&quot;: &quot;записей&quot;,
+  &quot;items&quot;: [
+    {
+      &quot;label&quot;: &quot;Personal OS&quot;,
+      &quot;value&quot;: 18
+    },
+    {
+      &quot;label&quot;: &quot;Работа&quot;,
+      &quot;value&quot;: 14
+    },
+    {
+      &quot;label&quot;: &quot;Ремонт&quot;,
+      &quot;value&quot;: 8
+    },
+    {
+      &quot;label&quot;: &quot;Спорт&quot;,
+      &quot;value&quot;: 5
+    }
+  ]
+}</pre></details></section><section class="demo"><div class="tag">12 · knowledge</div><div class="ask">Что я сохранил про RAG?</div><div class="bubble"><div class="w"><div class="h">Agentic RAG — подходы к реализации</div><p>Оркестрация инструментов, многошаговый retrieval и долговременная память.</p><span class="pill">#rag</span> <span class="pill">#agents</span> <span class="pill">#ml</span><div class="sep"><div class="muted">Проект: Personal OS · 30 ноября</div></div></div></div><details><summary>JSON-контракт</summary><pre>{
+  &quot;type&quot;: &quot;knowledge&quot;,
+  &quot;title&quot;: &quot;Agentic RAG — подходы к реализации&quot;,
+  &quot;summary&quot;: &quot;Оркестрация инструментов, многошаговый retrieval и долговременная память.&quot;,
+  &quot;tags&quot;: [
+    &quot;#rag&quot;,
+    &quot;#agents&quot;,
+    &quot;#ml&quot;
+  ],
+  &quot;detail&quot;: &quot;Проект: Personal OS · 30 ноября&quot;
+}</pre></details></section></main><h2>Композиция из трёх компонентов</h2><section class="demo composite"><div class="ask">Покажи мой прогресс тренировок.</div><div class="bubble"><div class="w"><div class="h">Тренировки</div><div class="grid"><div class="cell"><div class="muted">Посещено всего</div><div class="med">8 <span class="muted"></span></div></div><div class="cell"><div class="muted">Осталось</div><div class="med">5 <span class="muted"></span></div></div><div class="cell"><div class="muted">Вес</div><div class="med">73 <span class="muted">кг</span></div></div></div><div class="sep"></div><div class="h">Абонемент в зал</div><div class="row"><span><span class="big">7 / 12</span></span><span><span class="muted">58%</span></span></div><div class="track"><div class="fill" style="width:58.33%"></div></div><div class="muted">Осталось 5 тренировок</div><div class="sep"></div><div class="h">Ноябрь 2026</div><div class="cal"><span class="muted">Пн</span><span class="muted">Вт</span><span class="muted">Ср</span><span class="muted">Чт</span><span class="muted">Пт</span><span class="muted">Сб</span><span class="muted">Вс</span><span></span><span></span><span></span><span></span><span></span><span></span><span class="day ">1</span><span class="day ">2</span><span class="day ">3</span><span class="day ">4</span><span class="day ">5</span><span class="day ">6</span><span class="day ">7</span><span class="day ">8</span><span class="day ">9</span><span class="day ">10</span><span class="day marked">11</span><span class="day ">12</span><span class="day marked">13</span><span class="day ">14</span><span class="day ">15</span><span class="day marked">16</span><span class="day ">17</span><span class="day ">18</span><span class="day ">19</span><span class="day marked">20</span><span class="day ">21</span><span class="day ">22</span><span class="day marked">23</span><span class="day ">24</span><span class="day marked">25</span><span class="day ">26</span><span class="day marked">27</span><span class="day ">28</span><span class="day ">29</span><span class="day marked">30</span></div><div class="muted">Посещения</div></div></div><details><summary>Источники · 1 (пример интерфейса)</summary><p>Дневник тренировок · 30 ноября 2026</p><p>Пример: в реальном боте здесь отображается точный сохранённый фрагмент, а не выдуманная цитата.</p><details><summary>Технические подробности</summary><p>Ранги, similarity/distance, RRF и latency берутся из реального trace.</p></details></details><details><summary>JSON композиции</summary><pre>[
+  {
+    &quot;type&quot;: &quot;metrics_grid&quot;,
+    &quot;title&quot;: &quot;Тренировки&quot;,
+    &quot;items&quot;: [
+      {
+        &quot;label&quot;: &quot;Посещено всего&quot;,
+        &quot;value&quot;: 8
+      },
+      {
+        &quot;label&quot;: &quot;Осталось&quot;,
+        &quot;value&quot;: 5
+      },
+      {
+        &quot;label&quot;: &quot;Вес&quot;,
+        &quot;value&quot;: 73,
+        &quot;unit&quot;: &quot;кг&quot;
+      }
+    ]
+  },
+  {
+    &quot;type&quot;: &quot;progress&quot;,
+    &quot;title&quot;: &quot;Абонемент в зал&quot;,
+    &quot;current&quot;: 7,
+    &quot;total&quot;: 12,
+    &quot;unit&quot;: &quot;тренировок&quot;
+  },
+  {
+    &quot;type&quot;: &quot;calendar&quot;,
+    &quot;title&quot;: &quot;Ноябрь 2026&quot;,
+    &quot;month&quot;: &quot;2026-11&quot;,
+    &quot;days&quot;: [
+      11,
+      13,
+      16,
+      20,
+      23,
+      25,
+      27,
+      30
+    ],
+    &quot;legend&quot;: &quot;Посещения&quot;
+  }
+]</pre></details></section><p class="note">Галерея работает без сети. Переключение темы и раскрытие JSON/источников — браузерный прототип; состояние бота здесь не меняется.</p></body></html>

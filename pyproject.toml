@@ -31,7 +31,7 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
-extend-exclude = ["docs/v02/telegram_ui_example.py"]
+extend-exclude = ["docs/v02/telegram_ui_example.py", "docs/generative-ui/reference"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]
