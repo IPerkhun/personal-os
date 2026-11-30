@@ -79,6 +79,7 @@ def app(tmp_path):
         embedding_backend="test",
         embedding_model="test-embedding",
         timezone="Europe/Moscow",
+        telegram_ui_mode="image",
         web_search_enabled=True,
     )
     return TelegramApp(

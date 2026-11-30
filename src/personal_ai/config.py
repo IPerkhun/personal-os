@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -11,6 +12,7 @@ class Settings(BaseModel):
     telegram_bot_token: SecretStr = SecretStr("")
     telegram_owner_id: int | None = None
     timezone: str = "Europe/Moscow"
+    telegram_ui_mode: Literal["image", "native", "text"] = "image"
     database_path: Path = Path("data/personal-ai.sqlite3")
     chat_mode: str = "local"
     chat_base_url: str = "http://127.0.0.1:1234/v1"

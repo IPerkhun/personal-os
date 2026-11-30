@@ -103,6 +103,7 @@ def test_composition_independent_validation_escaping_and_numeric_witnesses():
 
 async def test_native_widget_rejection_timeout_long_fallback_and_owner_callback(tmp_path):
     router = app(tmp_path)
+    router.settings.telegram_ui_mode = "native"
     calls = []
     response = "sent"
 
@@ -161,5 +162,56 @@ async def test_native_widget_rejection_timeout_long_fallback_and_owner_callback(
     await router.reply(message(), Result("Нет доступа к API", components=[c]))
     await router.reply(message(), Result("Тот же fallback", components=[c]))
     assert len(calls) == before + 1 and not router.widgets_available
+    assert "120 из 350" in router.bot.sent[-1]["text"]
+    router.storage.close()
+
+
+async def test_image_delivery_text_sources_pagination_and_local_failure(tmp_path, monkeypatch):
+    from personal_ai.widget_images import CardImageUnavailable
+
+    router = app(tmp_path)
+    photos = []
+
+    async def raster(components):
+        assert components[0]["type"] == "progress"
+        return [b"synthetic PNG bytes"]
+
+    async def send_photo(**kwargs):
+        photos.append(kwargs)
+        return message(200 + len(photos), bot=True)
+
+    monkeypatch.setattr("personal_ai.telegram.render_card_images", raster)
+    router.bot.send_photo = send_photo
+    source = Source("D1", "Тестовый текст", "Чтение", "Прочитано 120 из 350 страниц.")
+    c = {"type": "progress", "title": "Чтение", "current": 120, "total": 350, "unit": "страниц"}
+    result = Result("Вот прогресс.", sources=[source], components=[c])
+    await router.reply(message(), result)
+    assert len(photos) == 1 and not router.bot.sent
+    assert photos[0]["caption"] == "Вот прогресс."
+    assert photos[0]["reply_markup"].inline_keyboard[0][0].text == "Текст"
+    payload = router.storage.get_trace(result.trace_id, 42, 42, 201)
+    assert payload["transport"] == "photo" and payload["debug"]["widget_status"] == "image"
+    for mode in ("src", "ans"):
+        query = Query(f"{mode}:{result.trace_id}:0", number=201)
+        await router.callback(query)
+        assert query.answers == [None]
+    assert "120 из 350" in router.bot.sent[-1]["text"]
+    assert "Прочитано 120 из 350" in router.bot.sent[-2]["text"]
+    assert not router.bot.edited  # Static PNG remains; each text reveal has its own bound trace.
+    forbidden = Query(f"src:{result.trace_id}:0", number=201, user=9)
+    await router.callback(forbidden)
+    assert forbidden.answers == ["Недоступно"]
+    long = Result("Большой ответ " * 500, components=[c])
+    await router.reply(message(), long)
+    assert len(photos[-1]["caption"]) < 1024 and "Полный текст" in photos[-1]["caption"]
+    query = Query(f"ans:{long.trace_id}:0", number=202)
+    await router.callback(query)
+    assert "Большой ответ" in router.bot.sent[-1]["text"]
+
+    async def unavailable(components):
+        raise CardImageUnavailable("Browser unavailable")
+
+    monkeypatch.setattr("personal_ai.telegram.render_card_images", unavailable)
+    await router.reply(message(), Result("Fallback", components=[c]))
     assert "120 из 350" in router.bot.sent[-1]["text"]
     router.storage.close()

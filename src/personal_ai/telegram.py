@@ -6,8 +6,19 @@ from io import BytesIO
 from pathlib import PurePosixPath
 
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, Message
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramEntityTooLarge,
+    TelegramNetworkError,
+)
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from personal_ai.documents import (
     MAX_FILE_BYTES,
@@ -19,6 +30,7 @@ from personal_ai.models import ModelUnavailable
 from personal_ai.renderer import html_size, render
 from personal_ai.results import Result, note_source
 from personal_ai.scheduler import parse_reminder
+from personal_ai.widget_images import CardImageUnavailable, render_card_images
 from personal_ai.widget_transport import send_widget
 from personal_ai.widgets import fits_height, validate_components, widget
 
@@ -169,13 +181,48 @@ class TelegramApp:
         html, markup = render(payload)
         components = validate_components(payload.get("components", []))
         status, sent = "text", None
-        if components and not self.widgets_available:
+        private_owner = message.chat.type == "private" and (
+            str(message.chat.id) == self.storage.get_meta("owner_chat_id")
+        )
+        ui_mode = self.settings.telegram_ui_mode
+        if components and private_owner and ui_mode == "image":
+            try:
+                images = await render_card_images(components)
+                caption, _ = render(payload | {"components": []})
+                if (
+                    html_size(caption) > 1024
+                    or render(payload | {"components": []}, page=1)[0] != caption
+                ):
+                    caption = "Карточки к ответу. Полный текст — по кнопке «Текст»."
+                text_button = InlineKeyboardButton(
+                    text="Текст", callback_data=f"ans:{result.trace_id}:0"
+                )
+                if markup:
+                    markup.inline_keyboard.insert(0, [text_button])
+                else:
+                    markup = InlineKeyboardMarkup(inline_keyboard=[[text_button]])
+                for index, png in enumerate(images):
+                    last = index == len(images) - 1
+                    sent = await self.bot.send_photo(
+                        chat_id=message.chat.id,
+                        photo=BufferedInputFile(png, filename="personal-os-card.png"),
+                        caption=caption if last else None,
+                        parse_mode="HTML",
+                        reply_markup=markup if last else None,
+                        message_thread_id=message.message_thread_id,
+                        protect_content=True,
+                        request_timeout=15,
+                    )
+                status = "image"
+            except CardImageUnavailable:
+                status = "image_unavailable"
+            except (TelegramBadRequest, TelegramEntityTooLarge):
+                status = "image_rejected"
+            except (TelegramNetworkError, TelegramAPIError, TimeoutError):
+                status = "unknown"
+        elif components and ui_mode == "native" and not self.widgets_available:
             status = "unavailable"
-        elif (
-            components
-            and message.chat.type == "private"
-            and (str(message.chat.id) == self.storage.get_meta("owner_chat_id"))
-        ):
+        elif components and private_owner and ui_mode == "native":
             try:
                 code = widget(components)
                 single_page = render(payload, page=1)[0] == html
@@ -194,7 +241,9 @@ class TelegramApp:
                     status = "text_limits"
             except (ValueError, TypeError, OverflowError):
                 status = "text_limits"
-        payload["transport"] = "widget" if status == "sent" else "text"
+        payload["transport"] = (
+            "widget" if status == "sent" else "photo" if status == "image" else "text"
+        )
         payload["debug"]["widget_status"] = status
         self.storage.save_trace(
             result.trace_id, payload, message.chat.id, self.gate.owner_id, message.message_thread_id
@@ -204,12 +253,13 @@ class TelegramApp:
             # This diagnostic contains no card/answer data and never retries sendWidget.
             await self.bot.send_message(
                 chat_id=message.chat.id,
-                text="Не удалось подтвердить доставку виджета. Проверьте последнее сообщение; "
+                text="Не удалось подтвердить доставку карточки. Проверьте последнее сообщение; "
                 "автоматически повторять ответ не буду.",
                 message_thread_id=message.message_thread_id,
             )
             return None
-        if status != "sent":
+        if status not in {"sent", "image"}:
+            html, markup = render(payload)
             sent = await self.bot.send_message(
                 chat_id=message.chat.id,
                 text=html,
@@ -280,6 +330,7 @@ class TelegramApp:
                 payload = payload | {
                     "kind": "cancelled",
                     "executed_actions": [],
+                    "components": [],
                     "text": "Напоминание отменено."
                     if row and row["status"] == "cancelled"
                     else "Напоминание больше не активно.",
@@ -297,8 +348,8 @@ class TelegramApp:
             )
             payload = payload | {"note_text": row[0] if row else "Запись недоступна."}
         html, markup = render(payload, mode, int(page))
-        if payload.get("transport") == "widget":
-            # Widget HTML is immutable. Reveal the complete, paginated text snapshot
+        if payload.get("transport") in {"widget", "photo"}:
+            # Media is a static snapshot. Reveal the complete, paginated text snapshot
             # in a separate message; keep the original widget's trace valid.
             payload = payload | {"trace_id": secrets.token_urlsafe(9), "transport": "text"}
             html, markup = render(payload, mode, int(page))

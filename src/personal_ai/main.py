@@ -42,6 +42,7 @@ async def doctor(settings, storage, embedder):
         "private_chat_bound": bool(storage.get_meta("owner_chat_id")),
         "chat_mode": settings.chat_mode,
         "chat_model": settings.chat_model,
+        "telegram_ui_mode": settings.telegram_ui_mode,
         "embedding_backend": settings.embedding_backend,
         "embedding_model": settings.embedding_model,
         "index": Retrieval(storage, embedder).status,
