@@ -90,57 +90,56 @@ async def test_semantic_web_permission_and_tool_failure_never_confirm(tmp_path):
     db.close()
 
 
-async def test_progress_uses_current_facts_and_asks_for_missing_or_invalid_values(tmp_path):
+async def test_components_use_current_evidence_and_keep_existing_write_authorization(tmp_path):
     db = Storage(tmp_path / "memory.db")
     db.set_meta("owner_chat_id", "42")
-    source = db.record_message(42, 1, "user", "Абонемент на 12 занятий, осталось 4")
-    total = db.upsert_fact("fitness.sessions_total", 12, source["id"], "total")
-    remaining = db.upsert_fact("fitness.sessions_remaining", 4, source["id"], "remaining")
+    source = db.record_message(42, 1, "user", "Прогресс чтения: прочитано 120 из 350 страниц")
+    db.upsert_fact(
+        "reading.progress",
+        {"total": 350, "remaining": 230, "unit": "страниц"},
+        source["id"],
+        "initial",
+    )
+    progress = {
+        "type": "progress",
+        "title": "Чтение",
+        "current": 120,
+        "total": 350,
+        "unit": "страниц",
+        "source_ids": ["F1"],
+    }
     model = Model(
+        {"action": "answer", "text": "Текущий прогресс.", "components": [progress]},
         {
-            "action": "show_progress",
-            "total_fact_id": total["id"],
-            "remaining_fact_id": remaining["id"],
-            "label": "Прогресс абонемента",
-            "value": {"total": 999, "remaining": 999},
+            "action": "answer",
+            "text": "Нет подтверждения.",
+            "components": [progress | {"current": 999}],
         },
-        {"action": "show_progress", "remaining_fact_id": remaining["id"]},
-        {"action": "show_progress", "fact_id": 999},
+        {
+            "action": "answer",
+            "text": "Какой общий объём?",
+            "components": [{"type": "progress", "title": "Чтение", "current": 120}],
+        },
         {
             "action": "upsert_fact",
-            "key": "fitness.membership",
-            "value": {"total": 12, "remaining": 4, "unit": "занятий"},
-            "title": "Прогресс абонемента",
+            "key": "reading.progress",
+            "fact_id": 1,
+            "value": {"total": 350, "remaining": 220, "unit": "страниц"},
+            "title": "Чтение",
+            "components": [progress | {"current": 130}],
         },
         permit(),
     )
     agent = Agent(db, Memory(), model)
-    result = await agent.ask("Покажи прогресс абонемента")
-    assert result.kind == "progress" and result.progress == {
-        "label": "Прогресс абонемента",
-        "total": 12,
-        "used": 8,
-        "remaining": 4,
-        "unit": "",
-        "source_ids": [f"F{total['id']}", f"F{remaining['id']}"],
-    }
-    assert not result.executed_actions and [s.fact_id for s in result.sources] == [1, 2]
+    result = await agent.ask("Покажи прогресс чтения")
+    assert result.components[0]["current"] == 120 and result.sources[0].fact_id == 1
+    assert result.debug["llm_calls"] == 1
+    assert result.debug["component_provenance"][0]["inputs"][0]["operation"] == "total - remaining"
     for _ in range(2):
-        missing = await agent.ask("Покажи прогресс")
-        assert missing.progress is None and "объём" in missing.text
-    saved = await agent.ask(
-        "Купил абонемент на 12 занятий, осталось 4. Покажи прогресс", chat_id=42, message_id=2
-    )
-    assert saved.kind == "progress" and saved.progress["used"] == 8
-    assert saved.progress["unit"] == "занятий" and saved.text.startswith("✓ Сведения обновлены")
-    assert "использовано 8 из 12" in saved.text
-    assert saved.executed_actions[0]["success"] and saved.sources[0].fact_id == 3
-    for n, value in enumerate([-1, 13, True], start=3):
-        correction = db.record_message(42, n, "user", "Исправление остатка")
-        db.upsert_fact("fitness.sessions_remaining", value, correction["id"], f"bad-{n}")
-        invalid_model = Model(
-            {"action": "show_progress", "total_fact_id": 1, "remaining_fact_id": 2}
-        )
-        invalid = await Agent(db, Memory(), invalid_model).ask("Покажи прогресс")
-        assert invalid.progress is None and not invalid.executed_actions
+        missing = await agent.ask("Покажи прогресс чтения")
+        assert not missing.components and missing.debug["llm_calls"] == 1
+        assert not missing.executed_actions
+    updated = await agent.ask("Исправление: осталось 220 страниц", chat_id=42, message_id=2)
+    assert updated.kind == "fact" and updated.components[0]["current"] == 130
+    assert updated.executed_actions[0]["success"] and updated.debug["llm_calls"] == 2
     db.close()

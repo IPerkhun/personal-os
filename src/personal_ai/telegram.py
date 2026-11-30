@@ -16,9 +16,11 @@ from personal_ai.documents import (
     extract_document,
 )
 from personal_ai.models import ModelUnavailable
-from personal_ai.renderer import render
+from personal_ai.renderer import html_size, render
 from personal_ai.results import Result, note_source
 from personal_ai.scheduler import parse_reminder
+from personal_ai.widget_transport import send_widget
+from personal_ai.widgets import fits_height, validate_components, widget
 
 HELP = """Помощник готов.
 Пишите обычным текстом для диалога. Он не сохраняется как заметка.
@@ -153,6 +155,7 @@ class TelegramApp:
         self.ask_lock = asyncio.Lock()
         self.document_lock = asyncio.Lock()
         self.tasks = set()
+        self.widgets_available = True
         storage.conn.execute("""CREATE TABLE IF NOT EXISTS handled_commands(
             chat_id INTEGER, message_id INTEGER, PRIMARY KEY(chat_id,message_id)
         )""")
@@ -163,18 +166,58 @@ class TelegramApp:
         payload = result.snapshot()
         payload["thread_id"] = message.message_thread_id
         payload["timezone"] = self.settings.timezone
+        html, markup = render(payload)
+        components = validate_components(payload.get("components", []))
+        status, sent = "text", None
+        if components and not self.widgets_available:
+            status = "unavailable"
+        elif (
+            components
+            and message.chat.type == "private"
+            and (str(message.chat.id) == self.storage.get_meta("owner_chat_id"))
+        ):
+            try:
+                code = widget(components)
+                single_page = render(payload, page=1)[0] == html
+                if html_size(html) <= 1024 and single_page and fits_height(components):
+                    status, sent = await send_widget(
+                        self.bot,
+                        chat_id=message.chat.id,
+                        html=code,
+                        caption=html,
+                        thread_id=message.message_thread_id,
+                        reply_markup=markup,
+                    )
+                    if status == "unavailable":
+                        self.widgets_available = False
+                else:
+                    status = "text_limits"
+            except (ValueError, TypeError, OverflowError):
+                status = "text_limits"
+        payload["transport"] = "widget" if status == "sent" else "text"
+        payload["debug"]["widget_status"] = status
         self.storage.save_trace(
             result.trace_id, payload, message.chat.id, self.gate.owner_id, message.message_thread_id
         )
-        html, markup = render(payload)
-        sent = await self.bot.send_message(
-            chat_id=message.chat.id,
-            text=html,
-            parse_mode="HTML",
-            reply_markup=markup,
-            message_thread_id=message.message_thread_id,
-            disable_web_page_preview=True,
-        )
+        if status == "unknown":
+            # An ambiguous delivery must not produce a duplicate automatic answer.
+            # This diagnostic contains no card/answer data and never retries sendWidget.
+            await self.bot.send_message(
+                chat_id=message.chat.id,
+                text="Не удалось подтвердить доставку виджета. Проверьте последнее сообщение; "
+                "автоматически повторять ответ не буду.",
+                message_thread_id=message.message_thread_id,
+            )
+            return None
+        if status != "sent":
+            sent = await self.bot.send_message(
+                chat_id=message.chat.id,
+                text=html,
+                parse_mode="HTML",
+                reply_markup=markup,
+                message_thread_id=message.message_thread_id,
+                disable_web_page_preview=True,
+            )
         if sent is not None:
             self.storage.bind_trace(result.trace_id, sent.message_id)
             self.storage.record_message(
@@ -254,6 +297,28 @@ class TelegramApp:
             )
             payload = payload | {"note_text": row[0] if row else "Запись недоступна."}
         html, markup = render(payload, mode, int(page))
+        if payload.get("transport") == "widget":
+            # Widget HTML is immutable. Reveal the complete, paginated text snapshot
+            # in a separate message; keep the original widget's trace valid.
+            payload = payload | {"trace_id": secrets.token_urlsafe(9), "transport": "text"}
+            html, markup = render(payload, mode, int(page))
+            sent = await self.bot.send_message(
+                chat_id=message.chat.id,
+                text=html,
+                parse_mode="HTML",
+                reply_markup=markup,
+                message_thread_id=message.message_thread_id,
+                disable_web_page_preview=True,
+            )
+            self.storage.save_trace(
+                payload["trace_id"],
+                payload,
+                message.chat.id,
+                query.from_user.id,
+                message.message_thread_id,
+            )
+            self.storage.bind_trace(payload["trace_id"], sent.message_id)
+            return
         try:
             await self.bot.edit_message_text(
                 chat_id=message.chat.id,

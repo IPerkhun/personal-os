@@ -35,7 +35,7 @@ class Result:
     debug: dict = field(default_factory=dict)
     title: str = ""
     subtitle: str = ""
-    progress: dict | None = None
+    components: list[dict] = field(default_factory=list)
 
     def snapshot(self):
         return asdict(self)

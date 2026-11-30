@@ -171,20 +171,21 @@ def test_reference_cards_progress_dates_and_human_sources():
     )
     result = Result(
         "Прогресс",
-        "progress",
         sources=[source],
-        progress={
-            "label": "Прогресс абонемента",
-            "total": 12,
-            "used": 8,
-            "remaining": 4,
-            "unit": "занятий",
-            "source_ids": ["F1"],
-        },
+        components=[
+            {
+                "type": "progress",
+                "title": "Прогресс абонемента",
+                "total": 12,
+                "current": 8,
+                "unit": "занятий",
+                "source_ids": ["F1"],
+            }
+        ],
     )
     payload = result.snapshot()
     html, markup = render(payload)
-    assert "<b>8 из 12</b>" in html and "Осталось <b>4</b>" in html
+    assert "8 из 12 занятий" in html and "Осталось 4 занятий" in html
     assert html.count("🟩") == 8 and html.count("⬜") == 4 and "66,7%" in html
     assert "30 ноября 2026" in html and "2026-11-30" not in html
     assert markup.inline_keyboard[0][0].text == "Источники · 1"
@@ -193,8 +194,8 @@ def test_reference_cards_progress_dates_and_human_sources():
     assert "fitness.membership" not in html
     html, _ = render(payload, "dbg")
     assert "Ключ факта: fitness.membership" in html
-    invalid = payload | {"progress": result.progress | {"used": 99}}
-    assert "8 из 12" not in render(invalid)[0] and "нужны" in render(invalid)[0]
+    invalid = payload | {"components": [result.components[0] | {"current": -1}]}
+    assert "8 из 12" not in render(invalid)[0] and "Прогресс" in render(invalid)[0]
     saved = Result("✓ Сохранено", "saved", title="Статья для проекта <&>").snapshot()
     html, markup = render(saved)
     assert "<b>✓ Сохранено</b>" in html and "Статья для проекта &lt;&amp;&gt;" in html

@@ -1,7 +1,6 @@
 """Native Telegram cards: data stays separate from safe, paginated HTML."""
 
 import json
-import math
 import re
 from datetime import datetime
 from html import escape
@@ -10,6 +9,7 @@ from zoneinfo import ZoneInfo
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from personal_ai.web_search import safe_url
+from personal_ai.widgets import fallback, validate_components
 
 MONTHS = (
     "января",
@@ -108,27 +108,6 @@ def number(value):
     return format(value, ",.12g").replace(",", "\u202f").replace(".", ",")
 
 
-def progress_card(progress):
-    total, used, remaining = (progress.get(k) for k in ("total", "used", "remaining"))
-    if any(type(v) not in {int, float} or not math.isfinite(v) for v in (total, used, remaining)):
-        return None
-    if total <= 0 or used < 0 or remaining < 0 or not math.isclose(used + remaining, total):
-        return None
-    ratio = used / total
-    filled = min(12, int(ratio * 12 + 1e-9))
-    bar = "🟩" * filled + "⬜" * (12 - filled)
-    label = escape(str(progress.get("label") or "Прогресс")[:120])
-    unit = str(progress.get("unit") or "").strip()[:40]
-    suffix = " " + escape(unit) if unit else ""
-    percent = f"{ratio * 100:.1f}".rstrip("0").rstrip(".").replace(".", ",")
-    return (
-        f"<b>{label}</b>\n\n"
-        f"Использовано <b>{number(used)} из {number(total)}</b>{suffix}\n"
-        f"Осталось <b>{number(remaining)}</b>\n\n"
-        f"{bar}\n<b>{percent}%</b> выполнено"
-    )
-
-
 def reminder_card(row, timezone):
     timezone = row.get("timezone") or timezone
     try:
@@ -214,12 +193,16 @@ def render(payload, mode="ans", page=0):
         for key, label in [
             ("model", "Модель"),
             ("latency_ms", "Время, мс"),
+            ("llm_calls", "Вызовы LLM"),
+            ("widget_status", "Доставка UI"),
             ("mode", "Режим поиска"),
             ("candidate_count", "Кандидаты"),
             ("result_count", "Результаты"),
         ]:
             value = debug.get(key)
             lines.append(f"{label}: {value if value is not None else '—'}")
+        for item in debug.get("component_provenance", []):
+            lines.append("\nUI: " + json.dumps(item, ensure_ascii=False))
         used = debug.get("prompt_source_ids", [])
         lines.append("Переданы модели: " + (", ".join(used) or "—"))
         for source in debug.get("prompt_sources", sources):
@@ -254,25 +237,20 @@ def render(payload, mode="ans", page=0):
     else:
         kind = payload.get("kind", "answer")
         text = plain_answer(payload["text"]) or "Недостаточно данных для ответа."
+        components = validate_components(payload.get("components", []))
+        if components:
+            text += "\n\n" + "\n\n".join(fallback(c) for c in components)
         footer = data_date(payload)
         tail = "\n\n<i>" + footer + "</i>" if footer else ""
         if payload.get("subtitle"):
             tail += "\n\n<i>" + escape(payload["subtitle"][:200]) + "</i>"
-        if kind == "progress":
-            card = progress_card(payload.get("progress") or {})
-            status = "<i>✓ Сведения обновлены</i>\n\n" if actions else ""
-            pages = (
-                [status + card]
-                if card
-                else ["Для прогресса нужны общий объём и актуальный остаток."]
-            )
-        elif kind == "saved":
+        if kind == "saved" and not components:
             title = payload.get("title") or "\n".join(text.splitlines()[1:]) or "Запись"
             pages = [
                 "<b>✓ Сохранено</b>\n\n<b>" + p + "</b>"
                 for p in escaped_pages(title, min(2700, 3750 - html_size(tail)))
             ]
-        elif kind == "reminder":
+        elif kind == "reminder" and not components:
             record = next((a.get("reminder") for a in actions if a.get("reminder")), None)
             card = reminder_card(record, timezone) if record else None
             if card and html_size(card + tail) > 3800:
@@ -295,6 +273,8 @@ def render(payload, mode="ans", page=0):
         else:
             pages = rich_pages(text, html_size(tail))
         pages[-1] += tail
+        if components and not sources:
+            rows.append([("Технические подробности", f"dbg:{trace}:0")])
         if sources:
             rows.append([(f"Источники · {len(sources)}", f"src:{trace}:0")])
         if any(a.get("action") == "save_note" and a.get("success") for a in actions):

@@ -1,6 +1,5 @@
 import asyncio
 import json
-import math
 import re
 import sqlite3
 import time
@@ -17,6 +16,7 @@ from personal_ai.results import Result, Source, note_source
 from personal_ai.scheduler import parse_reminder
 from personal_ai.storage import chunks
 from personal_ai.web_search import WebSearchUnavailable, contains_secret
+from personal_ai.widgets import ground_components
 
 
 class Action(BaseModel):
@@ -33,17 +33,15 @@ class Action(BaseModel):
         "cancel_reminder",
         "list_reminders",
         "read_document",
-        "show_progress",
     ]
     text: str = Field(default="", max_length=120000)
     title: str = Field(default="", max_length=120)
-    label: str = Field(default="", max_length=120)
     query: str = Field(default="", max_length=500)
     key: str = Field(default="", max_length=120)
+    components: Any = None
+    source_ids: Any = None
     value: Any = None
     fact_id: int | None = Field(default=None, gt=0)
-    total_fact_id: int | None = Field(default=None, gt=0)
-    remaining_fact_id: int | None = Field(default=None, gt=0)
     reminder_id: int | None = Field(default=None, gt=0)
     when: str = Field(default="", max_length=100)
     period: Literal["once", "daily", "weekly"] = "once"
@@ -85,11 +83,16 @@ class Agent:
         self.storage, self.retrieval, self.model = storage, retrieval, model
         self.web_search, self.scheduler = web_search, scheduler
         self.settings = getattr(model, "settings", None)
+        self.llm_calls = 0
         self.timezone = getattr(self.settings, "timezone", "Europe/Moscow")
         storage.conn.execute("""CREATE TABLE IF NOT EXISTS dialog (
             id INTEGER PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL
         )""")
         storage.conn.commit()
+
+    async def complete(self, prompt):
+        self.llm_calls += 1
+        return await self.model.complete(prompt)
 
     def history(self):
         rows = self.storage.conn.execute(
@@ -134,7 +137,7 @@ class Agent:
         ]
         # Authorization is stateless: it cannot see retrieval, files or conversation history.
         for attempt in range(2):
-            raw = await self.model.complete(prompt)
+            raw = await self.complete(prompt)
             try:
                 return Authorization.model_validate_json(clean_json(raw))
             except ValidationError:
@@ -210,6 +213,7 @@ class Agent:
         source_message_id=None,
     ):
         started = time.monotonic()
+        calls_before = self.llm_calls
         timeout = getattr(self.settings, "agent_deadline", 80)
         if source_message_id is None and chat_id is not None and message_id is not None:
             source_message_id = self.storage.record_message(chat_id, message_id, "user", question)[
@@ -236,6 +240,7 @@ class Agent:
             {
                 "model": getattr(self.settings, "chat_model", None),
                 "latency_ms": round((time.monotonic() - started) * 1000),
+                "llm_calls": self.llm_calls - calls_before,
             }
         )
         self.remember_dialog(question, result.text)
@@ -283,7 +288,7 @@ class Agent:
                 shown = []
             else:
                 prompt, shown = self.prompt(question, sources, tool_data, unread_attachment)
-                raw = await self.model.complete(prompt)
+                raw = await self.complete(prompt)
                 try:
                     action = Action.model_validate_json(clean_json(raw))
                     if action.action == "answer" and not action.text.strip():
@@ -308,16 +313,18 @@ class Agent:
                 sources = [self.document_source(document, question)]
                 tool_data["document_partial"] = True
                 continue
-            if action.action == "show_progress":
-                result = self.show_progress(action)
-                result.debug.update(debug)
-                result.debug["prompt_source_ids"] = [s.id for s in shown]
-                result.debug["prompt_sources"] = [asdict(s) for s in shown]
-                return result
             if action.action == "answer":
                 text = action.text[:12000]
                 by_id = {s.id: s for s in shown}
                 ids = set(re.findall(r"\[((?:[NFDW]\d+)|(?:H\d+V\d+))\]", text))
+                component_data = action.components
+                if isinstance(component_data, list) and isinstance(action.source_ids, list):
+                    component_data = [
+                        ({"source_ids": action.source_ids} | c) if isinstance(c, dict) else c
+                        for c in component_data[:3]
+                    ]
+                components, provenance = ground_components(component_data, question, shown)
+                ids.update(ref for c in components for ref in c["source_ids"])
                 cited = [s for s in shown if s.id in ids]
                 text = re.sub(
                     r"\[(?:#?\d+|[NFDWH][\w]+)\]",
@@ -343,7 +350,13 @@ class Agent:
                     )
                 debug["prompt_source_ids"] = [s.id for s in shown]
                 debug["prompt_sources"] = [asdict(s) for s in shown]
-                return Result(text, sources=cited, debug=debug)
+                debug["component_provenance"] = provenance
+                debug["components_dropped"] = (
+                    max(0, len(action.components) - len(components))
+                    if isinstance(action.components, list)
+                    else 0
+                )
+                return Result(text, sources=cited, debug=debug, components=components)
             if action.action == "search":
                 if searched_memory or not action.query.strip():
                     return Result("Уточните, какую запись или факт нужно найти.")
@@ -448,7 +461,7 @@ class Agent:
             action_id = f"telegram:{chat_id}:{message_id}:{action.action}"
             receipt = self.storage.action_result(action_id)
             if receipt:
-                return self.mutation_result(receipt)
+                return self.present_mutation(receipt, action, question, shown)
             permit = await self.authorize(action.action, question)
             if not permit.allowed:
                 return Result(
@@ -466,8 +479,20 @@ class Agent:
                     "изменений по этому запросу не подтверждаю.",
                     kind="error",
                 )
-            return self.mutation_result(receipt)
+            return self.present_mutation(receipt, action, question, shown)
         raise ModelUnavailable("Модель исчерпала лимит шагов; уточните вопрос")
+
+    def present_mutation(self, receipt, action, question, shown):
+        result = self.mutation_result(receipt)
+        available = {s.id: s for s in shown + result.sources}
+        result.components, provenance = ground_components(
+            action.components, question, list(available.values())
+        )
+        ids = {s.id for s in result.sources}
+        ids.update(ref for c in result.components for ref in c["source_ids"])
+        result.sources = [s for s in available.values() if s.id in ids]
+        result.debug["component_provenance"] = provenance
+        return result
 
     def execute(self, action, action_id, chat_id, message_id, thread_id, source_id, document):
         result = {"success": True, "action": action.action}
@@ -486,13 +511,6 @@ class Agent:
         elif action.action in {"upsert_fact", "forget_fact"}:
             key = action.key
             value = action.value
-            if (
-                action.action == "upsert_fact"
-                and isinstance(value, dict)
-                and {"total", "remaining"} <= value.keys()
-                and not self.progress_values([{"id": 0, "value": value}])
-            ):
-                raise ValueError("Для прогресса нужны согласованные общий объём и остаток")
             if action.action == "forget_fact":
                 found = [
                     f
@@ -563,17 +581,6 @@ class Agent:
             fact = receipt["fact"]
             title = receipt.get("title", "")
             source = fact_source(fact, title)
-            if action == "upsert_fact":
-                progress = self.progress_values([fact], title)
-                if progress:
-                    return Result(
-                        "✓ Сведения обновлены\n" + self.progress_summary(progress),
-                        "progress",
-                        [receipt],
-                        [source],
-                        title=title,
-                        progress=progress,
-                    )
             value = fact["value"]
             display = (
                 value
@@ -622,91 +629,6 @@ class Agent:
         return Result("Действие уже обработано.")
 
     @staticmethod
-    def progress_summary(progress):
-        unit = " " + progress["unit"] if progress["unit"] else ""
-        return (
-            f"{progress['label']}: использовано {progress['used']:g} "
-            f"из {progress['total']:g}{unit}; "
-            f"осталось {progress['remaining']:g}."
-        ).strip()
-
-    @staticmethod
-    def progress_values(facts, label=""):
-        """Calculate only from stored current values, never model-proposed numbers."""
-        unit = ""
-        if len(facts) == 1:
-            value = facts[0]["value"]
-            if not isinstance(value, dict) or not {"total", "remaining"} <= value.keys():
-                return None
-            total, remaining = value["total"], value["remaining"]
-            unit = value.get("unit", "")
-            if not isinstance(unit, str) or len(unit) > 40:
-                return None
-        elif len(facts) == 2:
-            total_fact, remaining_fact = facts
-
-            def metric_key(key, roles):
-                tokens = re.split(r"[._-]", key)
-                if not any(token in roles for token in tokens):
-                    return None
-                return tuple(token for token in tokens if token not in roles)
-
-            total_metric = metric_key(total_fact["key"], {"total", "purchased", "bought", "target"})
-            remaining_metric = metric_key(remaining_fact["key"], {"remaining", "left"})
-            if not total_metric or total_metric != remaining_metric:
-                return None
-            total, remaining = total_fact["value"], remaining_fact["value"]
-        else:
-            return None
-        try:
-            valid = all(type(v) in {int, float} and math.isfinite(v) for v in [total, remaining])
-        except OverflowError:
-            return None
-        if not valid or total <= 0 or not 0 <= remaining <= total:
-            return None
-        return {
-            "label": label or "Прогресс",
-            "total": total,
-            "used": total - remaining,
-            "remaining": remaining,
-            "unit": unit,
-            "source_ids": [f"F{fact['id']}" for fact in facts],
-        }
-
-    def show_progress(self, action):
-        ids = (
-            [action.fact_id]
-            if action.fact_id is not None
-            else [action.total_fact_id, action.remaining_fact_id]
-        )
-        if any(i is None for i in ids) or len(set(ids)) != len(ids):
-            return Result("Какой общий объём и сколько осталось? Для прогресса нужны оба значения.")
-        rows = self.storage.conn.execute(
-            "SELECT f.*,s.text AS source_text,s.created_at AS source_created_at "
-            "FROM facts f JOIN source_messages s ON s.id=f.source_message_id "
-            "WHERE f.status='active' AND f.id IN (" + ",".join("?" for _ in ids) + ")",
-            ids,
-        ).fetchall()
-        by_id = {row["id"]: dict(row) | {"value": json.loads(row["value_json"])} for row in rows}
-        if any(i not in by_id for i in ids):
-            return Result("Не нашёл актуальные значения. Уточните общий объём и остаток.")
-        facts = [by_id[i] for i in ids]
-        label = action.label or action.title
-        progress = self.progress_values(facts, label)
-        if progress is None:
-            return Result(
-                "Не могу достоверно рассчитать прогресс. Уточните общий объём и остаток "
-                "в одинаковых единицах; остаток должен быть от нуля до общего объёма."
-            )
-        return Result(
-            self.progress_summary(progress),
-            "progress",
-            sources=[fact_source(f, label) for f in facts],
-            title=label,
-            progress=progress,
-        )
-
-    @staticmethod
     def document_source(document, question):
         parts = chunks(document["text"], size=1100, overlap=120)
         terms = set(re.findall(r"\w{3,}", question.lower()))
@@ -744,7 +666,7 @@ class Agent:
                 ),
             },
         ]
-        raw = json.loads(clean_json(await self.model.complete(prompt)))
+        raw = json.loads(clean_json(await self.complete(prompt)))
         return (
             str(raw["text"])[:1200] if raw.get("action") == "answer" and raw.get("text") else None
         )
