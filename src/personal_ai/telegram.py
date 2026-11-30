@@ -1,0 +1,302 @@
+import asyncio
+import secrets
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from aiogram import Bot, Dispatcher
+from aiogram.types import Message
+
+from personal_ai.agent import sources_text
+from personal_ai.models import ModelUnavailable
+from personal_ai.scheduler import parse_reminder
+
+HELP = """Личная память готова.
+Обычный текст и пересылки сохраняются как заметки. Пометку к пересылке отправьте через Reply.
+/save текст — явно сохранить
+/search запрос — найти (или «найди запрос»)
+/ask вопрос — спросить по памяти (или «вопрос: …»)
+/remind завтра в 10:00 текст — напомнить
+/remind через 5 минут текст — напомнить
+/reminders — список; /cancel ID — отменить
+/checkin 09:00 — ежедневный вопрос; /checkin off — выключить
+/status — состояние; /reindex — перестроить индекс
+Ссылки сохраняются как текст. Вложения пока не поддерживаются."""
+
+
+class OwnerGate:
+    def __init__(self, storage, owner_id=None, ttl=600):
+        self.storage = storage
+        saved = storage.get_meta("owner_id")
+        if saved and owner_id and int(saved) != owner_id:
+            raise RuntimeError("TELEGRAM_OWNER_ID конфликтует с сохранённым владельцем")
+        self.owner_id = int(saved) if saved else owner_id
+        if owner_id and not saved:
+            storage.set_meta("owner_id", str(owner_id))
+        self.code = secrets.token_urlsafe(12) if self.owner_id is None else None
+        self.expires = time.monotonic() + ttl
+
+    def authorize(self, message: Message):
+        if message.chat.type != "private" or not message.from_user or message.from_user.is_bot:
+            return False, False
+        user_id = message.from_user.id
+        if self.owner_id is not None:
+            if user_id != self.owner_id:
+                return False, False
+            saved_chat = self.storage.get_meta("owner_chat_id")
+            if saved_chat and int(saved_chat) != message.chat.id:
+                return False, False
+            self.storage.set_meta("owner_chat_id", str(message.chat.id))
+            return True, False
+        text = message.text or ""
+        if message.forward_origin or not text.startswith("/pair "):
+            return False, False
+        candidate = text.split(maxsplit=1)[1].strip()
+        if (
+            self.code
+            and time.monotonic() < self.expires
+            and secrets.compare_digest(
+                candidate,
+                self.code,
+            )
+        ):
+            self.owner_id = user_id
+            with self.storage.conn:
+                self.storage.conn.executemany(
+                    "INSERT INTO metadata(key,value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [("owner_id", str(user_id)), ("owner_chat_id", str(message.chat.id))],
+                )
+            self.code = None
+            return True, True
+        return False, False
+
+
+class TelegramApp:
+    def __init__(self, settings, storage, retrieval, agent, scheduler, bot, gate):
+        self.settings, self.storage, self.retrieval = settings, storage, retrieval
+        self.agent, self.scheduler, self.bot, self.gate = agent, scheduler, bot, gate
+        self.ask_lock = asyncio.Lock()
+        self.tasks = set()
+        storage.conn.execute("""CREATE TABLE IF NOT EXISTS handled_commands(
+            chat_id INTEGER, message_id INTEGER, PRIMARY KEY(chat_id,message_id)
+        )""")
+        storage.conn.commit()
+
+    async def reply(self, message, text):
+        # Telegram plain text: память не управляет HTML/Markdown-разметкой.
+        for start in range(0, len(text), 3800):
+            await self.bot.send_message(
+                chat_id=message.chat.id,
+                text=text[start : start + 3800],
+                message_thread_id=message.message_thread_id,
+            )
+
+    def mark_command(self, message):
+        cursor = self.storage.conn.execute(
+            "INSERT OR IGNORE INTO handled_commands VALUES(?,?)",
+            (message.chat.id, message.message_id),
+        )
+        self.storage.conn.commit()
+        return bool(cursor.rowcount)
+
+    async def handle(self, message: Message):
+        allowed, paired = self.gate.authorize(message)
+        if not allowed:
+            return
+        if paired:
+            await self.reply(message, "Владелец привязан.\n" + HELP)
+            return
+        text = message.text or message.caption or ""
+        # Даже пересланные /cancel и «напомни» — только материал.
+        if message.forward_origin:
+            if text.strip():
+                await self.save(message, text, forwarded=True)
+            else:
+                await self.reply(message, "Это вложение пока не поддерживается. Пришлите текст.")
+            return
+        if not message.text:
+            await self.reply(message, "Вложения пока не поддерживаются. Пришлите текст или ссылку.")
+            return
+        text = text.strip()
+        if not text:
+            return
+        if message.reply_to_message and not text.startswith("/"):
+            await self.save(message, text)
+            return
+        command, _, argument = text.partition(" ")
+        command = command.split("@", 1)[0].lower()
+        if not command.startswith("/"):
+            lowered = text.lower()
+            if lowered.startswith("найди "):
+                command, argument = "/search", text[6:]
+            elif lowered.startswith("вопрос:"):
+                command, argument = "/ask", text[7:].strip()
+            elif lowered.startswith("напомни "):
+                command, argument = "/remind", text[8:]
+            elif lowered.startswith("отмени напоминание "):
+                command, argument = "/cancel", text[len("отмени напоминание ") :]
+            else:
+                await self.save(message, text)
+                return
+        if command == "/save":
+            if argument.strip():
+                await self.save(message, argument)
+            else:
+                await self.reply(message, "После /save нужен текст.")
+            return
+        if not self.mark_command(message):
+            return
+        if command in {"/start", "/help", "/pair"}:
+            await self.reply(message, HELP)
+        elif command == "/status":
+            await self.reply(
+                message,
+                (
+                    f"Chat: {self.settings.chat_mode}, {self.settings.chat_model or 'не задан'}\n"
+                    f"Embedding: {self.settings.embedding_backend}, "
+                    f"{self.settings.embedding_model}\n"
+                    f"Индекс: {self.retrieval.status}\n"
+                    + (self.retrieval.degraded_reason or "Гибридный поиск доступен.")
+                    + f"\nЧасовой пояс: {self.settings.timezone}"
+                ),
+            )
+        elif command in {"/ask", "/search"}:
+            if not argument.strip():
+                await self.reply(message, f"После {command} нужен вопрос или запрос.")
+                return
+            if self.ask_lock.locked():
+                await self.reply(
+                    message,
+                    "Предыдущий запрос ещё обрабатывается. Попробуйте чуть позже.",
+                )
+                return
+            async with self.ask_lock:
+                await self.reply(message, "Ищу в памяти…")
+                try:
+                    if command == "/ask":
+                        result = await self.agent.ask(argument)
+                    else:
+                        hits = await self.retrieval.search(argument[:500])
+                        result = sources_text(hits) if hits else "Ничего не найдено."
+                        if self.retrieval.degraded_reason:
+                            result += "\n" + self.retrieval.degraded_reason
+                    await self.reply(message, result)
+                except ModelUnavailable as exc:
+                    await self.reply(message, f"{exc}. Заметки сохранены; доступен /search.")
+        elif command == "/remind":
+            try:
+                due, body = parse_reminder(argument, self.settings.timezone)
+                reminder_id = self.scheduler.create(
+                    message.chat.id,
+                    body,
+                    due,
+                    message.message_thread_id,
+                    source_key=f"telegram:{message.chat.id}:{message.message_id}",
+                )
+                local = due.astimezone(ZoneInfo(self.settings.timezone))
+                await self.reply(
+                    message,
+                    (
+                        f"Напоминание #{reminder_id}: {body}\n"
+                        f"{local:%Y-%m-%d %H:%M:%S} ({self.settings.timezone})"
+                    ),
+                )
+            except ValueError as exc:
+                await self.reply(message, str(exc))
+        elif command == "/reminders":
+            rows = self.scheduler.pending(message.chat.id)
+            zone = ZoneInfo(self.settings.timezone)
+            result = "\n".join(
+                f"#{row['id']} "
+                f"{datetime.fromisoformat(row['due_at']).astimezone(zone):%Y-%m-%d %H:%M} — "
+                f"{row['text']}" + (" (ежедневно)" if row["recurring"] else "")
+                for row in rows
+            )
+            await self.reply(message, result or "Активных напоминаний нет.")
+        elif command == "/cancel":
+            ok = argument.strip().isdigit() and self.scheduler.cancel(
+                int(argument.strip()),
+                message.chat.id,
+            )
+            await self.reply(message, "Напоминание отменено." if ok else "Активный ID не найден.")
+        elif command == "/checkin":
+            try:
+                if argument.strip().lower() in {"off", "выкл"}:
+                    self.scheduler.checkin(message.chat.id)
+                    await self.reply(message, "Check-in выключен.")
+                else:
+                    self.scheduler.checkin(
+                        message.chat.id,
+                        argument.strip(),
+                        message.message_thread_id,
+                    )
+                    await self.reply(
+                        message,
+                        (f"Ежедневный check-in: {argument.strip()} ({self.settings.timezone})."),
+                    )
+            except ValueError as exc:
+                await self.reply(message, str(exc))
+        elif command == "/reindex":
+            if self.tasks:
+                await self.reply(message, "Переиндексация уже выполняется.")
+                return
+            await self.reply(message, "Перестраиваю индекс. Заметки и напоминания доступны.")
+            task = asyncio.create_task(self.rebuild(message))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+        else:
+            await self.reply(
+                message,
+                "Неизвестная команда. /help — список; /save — сохранить текст.",
+            )
+
+    async def save(self, message, text, forwarded=False):
+        note_id, created = self.storage.save_note(
+            message.chat.id,
+            message.message_id,
+            text,
+            message.reply_to_message.message_id if message.reply_to_message else None,
+            forwarded=forwarded,
+        )
+        if not created:
+            await self.reply(message, f"Уже сохранено: #{note_id}.")
+            return
+        result = f"Сохранено: #{note_id}."
+        if message.reply_to_message:
+            result += " Пометка связана с исходником, если он был сохранён."
+        if self.retrieval.status in {"fts_only", "incompatible"}:
+            result += " Доступен поиск по словам; семантический индекс недоступен."
+        else:
+            result += " Поиск по словам доступен сразу, семантический индекс обновляется."
+        await self.reply(message, result)
+
+    async def rebuild(self, message):
+        try:
+            count = await self.retrieval.reindex()
+            await self.reply(
+                message,
+                f"Проиндексировано фрагментов: {count}. "
+                + (self.retrieval.degraded_reason or "Гибридный поиск готов."),
+            )
+        except Exception:
+            await self.reply(message, "Индекс не перестроен. Исходные заметки сохранены.")
+
+
+async def poll(app: TelegramApp, bot: Bot):
+    dispatcher = Dispatcher()
+
+    async def safe_handle(message: Message):
+        try:
+            await app.handle(message)
+        except Exception:
+            # Не печатать update, содержимое сообщения, URL API или traceback с токеном.
+            print("Ошибка обработки Telegram; данные и секреты не выводятся.", flush=True)
+
+    dispatcher.message.register(safe_handle)
+    await dispatcher.start_polling(
+        bot,
+        allowed_updates=["message"],
+        handle_as_tasks=True,
+        tasks_concurrency_limit=16,
+    )
